@@ -2,6 +2,12 @@
 
 Versions follow git tags and image tags (`stepaniah/port-light:vX.Y.Z`).
 
+## Unreleased
+
+### Changed
+
+- Raise the minimum versions of Uvicorn to 0.55.0, PyYAML to 6.0.4, Pydantic to 2.14.4, HTTPX to 0.29.0, and Ruff to 0.17.6.
+
 ## 0.9.3 — 2026-11-26
 
 ### Added
