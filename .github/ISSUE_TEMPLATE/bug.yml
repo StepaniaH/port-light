@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: Image or git version
-      placeholder: "v0.7.0 or commit SHA"
+      placeholder: "v0.9.3 or commit SHA"
     validations:
       required: true
   - type: dropdown
@@ -35,6 +35,7 @@ body:
         - Docker Compose (published image)
         - Docker Compose (build from source)
         - docker run
+        - Unraid Community Apps
         - uvicorn on the host
         - Other
     validations:
@@ -44,11 +45,19 @@ body:
     attributes:
       label: Mounts / caps (check what you enabled)
       options:
-        - label: `/var/run/docker.sock` (or DOCKER_HOST / socket proxy)
-        - label: `/proc` → `/host/proc`
+        - label: "`/var/run/docker.sock` (or DOCKER_HOST / socket proxy)"
+        - label: "`/proc` → `/host/proc`"
         - label: Compose directory → `/compose`
-        - label: `NET_ADMIN`
-        - label: `network_mode: host` or `privileged`
+        - label: "`NET_ADMIN`"
+        - label: "`network_mode: host` or `privileged`"
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Setup / Doctor report (optional)
+      description: Copy and paste the sanitized JSON report from **Settings → Advanced → Setup / Doctor** (`#/doctor`). It omits host names, URLs, ports, paths, and credentials.
+      placeholder: Paste sanitized Setup / Doctor JSON report here
+    validations:
+      required: false
   - type: textarea
     id: extra
     attributes:

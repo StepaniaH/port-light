@@ -1,5 +1,7 @@
 # Install or update Port-Light for an AI tool
 
+[← Documentation index](README.md)
+
 Use this guide when the user asks to connect an AI coding tool to an existing
 Port-Light instance. It installs the client integration, not the Port-Light
 server. Keep existing server deployments and unrelated AI configuration intact.
@@ -15,6 +17,18 @@ assistant that can read GitHub directly, you can also send:
 
 AI setup and the packaged MCP entry point are available in v0.8.4 and later
 (see below for client templates and commands added in v0.9.0+).
+
+## Manual CLI & MCP setup (for operators)
+
+If you prefer installing and registering the client yourself on a machine that can reach Port-Light (Python 3.11+):
+
+```bash
+uv tool install 'git+https://github.com/StepaniaH/port-light.git@v0.9.3'
+port-light --url http://your-host:2100 mcp-config --client claude-code   # or codex, cursor, vscode, gemini-cli
+port-light --url http://your-host:2100 verify
+```
+
+Merge the printed MCP block into your client's config file (add `PORT_LIGHT_AUTH` / `PORT_LIGHT_AGENT_TOKEN` via your client's environment or secret store if required), reload the AI tool, and call `doctor`. The autonomous agent procedure follows below.
 
 ## Identify the target
 
@@ -83,14 +97,14 @@ name; a Docker installation on a different laptop does not expose the NAS daemon
   "mcpServers": {
     "port-light": {
       "command": "docker",
-      "args": ["exec", "-i", "-e", "PORT_LIGHT_URL", "port-light", "python", "/app/mcp/server.py"],
+      "args": ["exec", "-i", "-e", "PORT_LIGHT_URL", "port-light", "port-light-mcp"],
       "env": {"PORT_LIGHT_URL": "http://127.0.0.1:2100"}
     }
   }
 }
 ```
 
-Here the URL uses the **internal** `PORT_LIGHT_PORT`, not the published host port.
+`port-light-mcp` is installed at `/usr/local/bin/port-light-mcp` in the image (`python /app/mcp/server.py` also works on v0.8.4+). Here the URL uses the **internal** `PORT_LIGHT_PORT`, not the published host port.
 If authentication is needed, add `PORT_LIGHT_AUTH` / `PORT_LIGHT_AGENT_TOKEN` to
 `env` using the AI tool's supported secret mechanism, and add a separate
 `"-e", "VARIABLE_NAME"` pair **before** the container name for each. Host process

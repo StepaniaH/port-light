@@ -48,7 +48,7 @@ The single-machine preview binds to `127.0.0.1`, scans only generated Compose fi
 
 Use `serve` for feature acceptance. It runs the application backend with real scanners, persistent data, and configurable AI connections. It disables simulated AI even if `PORT_LIGHT_ANALYSIS_DEMO` is set in the shell. The preview commands provide example data for screenshots and dashboard checks.
 
-Python tests are grouped under `tests/api`, `tests/analysis`, `tests/scanners`, `tests/client`, `tests/storage`, `tests/frontend`, and `tests/release`. Run a directory with `pytest tests/scanners` when working on one domain. Browser flows are `npm run smoke:analysis` for local troubleshooting and BYOK settings, `npm run smoke:browser` for the existing fleet/settings workflow, `npm run smoke:management` for grouping, rules, reservations, and mobile layout, and `npm run smoke:fleet` for adaptive card columns, multi-host navigation, the header menu, and management page themes.
+Python tests are grouped under `tests/api`, `tests/analysis`, `tests/scanners`, `tests/client`, `tests/storage`, `tests/frontend`, and `tests/release`. Run a directory with `pytest tests/scanners` when working on one domain. Browser flows are `npm run smoke:analysis` for local troubleshooting and BYOK settings, `npm run smoke:browser` for the existing fleet/settings workflow, `npm run smoke:management` for grouping, rules, reservations, and mobile layout, `npm run smoke:fleet` for adaptive card columns, multi-host navigation, the header menu, and management page themes, and `npm run smoke:supporter` for offline Supporter Key settings, live theme preview, and the header beacon.
 
 `PORT_LIGHT_DATA_DIR` (default `/data`) must be writable by the process. Local uvicorn usually wants `PORT_LIGHT_DATA_DIR=./data`. Set `PORT_LIGHT_SCANNERS=listen,compose` when Docker is intentionally absent, and point `COMPOSE_SCAN_DIR` to a readable directory. If `./data` is a leftover Docker bind owned by `nobody`, pick another directory instead of sharing that volume.
 
@@ -120,7 +120,7 @@ Submit pull requests against `main`.
 1. Move Unreleased notes into a version section in `CHANGELOG.md`.
 2. Bump `__version__` in `port_light_client/__init__.py`; the backend, CLI,
    MCP server, package metadata, and release check all read that one value.
-3. Update the version badge and pinned image examples in both READMEs, `docs/deployment.md`, and `deploy/unraid/port-light.xml`. Remove the development-only notice when these features are included in the release.
+3. Update the version badge and pinned image examples in both READMEs, `docs/deployment.md`, and `deploy/unraid/port-light.xml`.
 4. Merge the release changes into `main` and wait for its CI to pass.
 5. Tag that tested commit `vX.Y.Z` and push the tag. [Release](.github/workflows/release.yml) verifies that the tagged commit belongs to `main` and has a successful `main` push run of `ci.yml`. It waits up to 15 minutes if CI has not finished; a failed, cancelled, or timed-out check blocks publication.
 6. Release verifies that the backend, CLI, and tag versions match, then builds

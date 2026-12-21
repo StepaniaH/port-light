@@ -4,7 +4,7 @@
 
 # Port-Light
 
-A self-hosted dashboard for host port occupancy. It shows host listeners, Docker port mappings, and Compose declarations.
+A self-hosted port occupancy map for one machine or a fleet of up to 32 peers. It combines live host listeners, Docker port mappings, Compose declarations, and reservations so port conflicts and free ranges are obvious before deployment.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-v0.9.3-blue)](https://github.com/StepaniaH/port-light/releases)
@@ -13,7 +13,7 @@ A self-hosted dashboard for host port occupancy. It shows host listeners, Docker
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-[Quick start](#quick-start) · [Documentation](docs/README.md) · [Configuration](docs/configuration.md) · [Sponsors](#sponsors) · [Support](#support-port-light)
+[Website](https://portlight.stepaniah.me) · [Quick start](#quick-start) · [Documentation](docs/README.md) · [Configuration](docs/configuration.md) · [Sponsors](#sponsors) · [Support](#support-port-light)
 
 <p align="center">
   <img src="docs/screenshots/dashboard.png" alt="Port-Light dashboard showing two adaptive host boards">
@@ -23,12 +23,12 @@ A self-hosted dashboard for host port occupancy. It shows host listeners, Docker
 
 ## Features
 
-- Search by port, service, project, process, or bind address; group Compose ports and collapse contiguous ranges.
-- Detect Compose conflicts, generate replacement mappings, manage expiring reservations, and enforce named port-range rules ([port management](docs/port-management.md)).
-- View up to 32 peers in waterfall or tab layouts; each machine runs its own instance.
-- Run local troubleshooting checks and saved change reports without a model key, with optional BYOK AI assistance ([troubleshooting & BYOK](docs/analysis.md)).
-- Connect AI coding tools and scripts through the MCP server, dependency-free CLI, agent skill, HTTP API, webhooks, and Prometheus metrics ([AI setup](docs/ai-setup.md), [CLI](docs/cli.md), [API & MCP](docs/integrations.md)).
-- Configure seven UI languages, 22 built-in themes, local SQLite history, and Doctor diagnostics with zero telemetry ([configuration](docs/configuration.md)).
+- **Fast search and grouping:** Search by port, service, project, process, bind address, or host; group Compose ports and collapse contiguous ranges.
+- **Conflict and allocation controls:** Detect Compose conflicts, generate replacement mappings, manage expiring reservations, and enforce named port-range rules ([port management](docs/port-management.md)).
+- **Multi-machine visibility:** View up to 32 peers in waterfall or tab layouts; each machine runs its own lightweight instance and handles local actions on that host.
+- **Local troubleshooting & optional BYOK:** Run local checks and saved change reports without a model key, with optional bring-your-own-key AI assistance ([troubleshooting & BYOK](docs/analysis.md)).
+- **Automation & AI ready:** Connect AI coding tools and scripts via the MCP server, dependency-free CLI, agent skill, HTTP API, webhooks, and Prometheus metrics ([AI setup](docs/ai-setup.md), [CLI](docs/cli.md), [API & MCP](docs/integrations.md)).
+- **Local-first customization:** Configure seven UI languages, 22 built-in themes, local SQLite history, and Doctor diagnostics with zero telemetry ([configuration](docs/configuration.md)).
 
 | State | Meaning |
 |-------|---------|
@@ -49,12 +49,11 @@ services:
     ports:
       - "2100:2100"
     volumes:
-      - /path/to/your/compose-stacks:/compose:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /proc:/host/proc:ro
       - ./data:/data
     environment:
-      COMPOSE_SCAN_DIR: /compose
+      PORT_LIGHT_SCANNERS: listen,docker
 ```
 
 ```bash
@@ -62,6 +61,16 @@ mkdir -p data && docker compose up -d
 ```
 
 Open `http://localhost:2100`.
+
+**Optional: scan Compose files on disk** — mount your stacks directory read-only and include `compose` in `PORT_LIGHT_SCANNERS` (or remove `PORT_LIGHT_SCANNERS`, since all three scanners default to enabled) so stopped stacks and pre-launch Compose conflicts appear on the map:
+
+```yaml
+    volumes:
+      - /srv/compose:/compose:ro
+    environment:
+      COMPOSE_SCAN_DIR: /compose
+      PORT_LIGHT_SCANNERS: listen,docker,compose
+```
 
 Mounting `docker.sock` (even `:ro`) grants Docker API write access — use a [socket proxy](docs/deployment.md#docker-socket-proxy) to restrict it, and set `AUTH_USER` / `AUTH_PASSWORD` for UI/API Basic Auth ([access control](docs/configuration.md#access-control) · [SECURITY.md](SECURITY.md)). On hosts without Docker, set `PORT_LIGHT_SCANNERS=listen,compose`. Failed or stale scans warn and suspend allocation — see [troubleshooting](docs/troubleshooting.md#occupancy-scan-warning).
 

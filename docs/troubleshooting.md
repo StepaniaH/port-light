@@ -1,5 +1,7 @@
 # Troubleshooting
 
+[← Documentation index](README.md)
+
 ## Run Setup / Doctor first
 
 Open **Settings → Advanced** (`#/doctor`). It reads the current monitor state without launching another scan and checks settings storage, snapshot freshness, host-listener trust, Docker access, Compose discovery completeness, and recent degraded events. Each warning includes a concrete setup direction.

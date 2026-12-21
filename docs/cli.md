@@ -1,5 +1,7 @@
 # Command-line client
 
+[← Documentation index](README.md)
+
 `port-light` is an HTTP client for a running Port-Light instance. It does
 not inspect local sockets, Docker, or Compose files itself, and a reservation
 does not bind an operating-system socket. The server remains the source of

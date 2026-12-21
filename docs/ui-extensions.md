@@ -1,5 +1,7 @@
 # Local UI extensions
 
+[← Documentation index](README.md)
+
 An application composed with the Port-Light FastAPI app can register links to
 its own pages before startup:
 

@@ -1,5 +1,7 @@
 # Troubleshooting and BYOK
 
+[← Documentation index](README.md)
+
 Available since v0.8.5. The workspace runs in the same application and uses the same authentication as the dashboard.
 
 ## Workflow

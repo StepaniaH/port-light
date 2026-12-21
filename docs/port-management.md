@@ -1,5 +1,7 @@
 # Port management
 
+[← Documentation index](README.md)
+
 The **Manage ports** menu contains Conflicts, Find free ports, Reservations, Port rules, Add port, and Show hidden ports. Setup diagnostics is under **Settings → Advanced**.
 
 ## Group projects and services
@@ -18,7 +20,7 @@ Host-network and macvlan/ipvlan listener declarations need changes to the servic
 
 ## Manage reservations
 
-**Manage ports → Reservations** lists local manual entries and reservations. Filter by machine or expiry type; use Refresh to reload the list after external changes or expiry. New reservations can specify a label, count, range, rule, and duration. Leave the duration blank for a permanent reservation. When `AGENT_TOKEN` is configured, enter it for allocation requests.
+**Manage ports → Reservations** lists local manual entries and reservations. Filter by machine or expiry type; use Refresh to reload the list after external changes or expiry. New reservations can specify a label, count, range, rule, and duration. Leave the duration blank for a permanent reservation. When `AGENT_TOKEN` is configured, enter it for allocation requests. When both `start` and `rule` are omitted, automatic suggestions and reservations default to `>= 1024` so privileged ports are skipped automatically; `PORT_RANGE_START`–`PORT_RANGE_END` (`1–9999`) still governs the dashboard map, and explicit `start` or `rule` bounds are honored verbatim.
 
 The browser retains its request key before the POST. If the response is lost, reload the page and use **Retry pending request** to reuse the same key and parameters, or select **Discard pending request** to check the server first—recovering release credentials automatically if the reservation had already committed, or confirming before clearing local state when verification fails (offline discard clears only browser state and never cancels an active server reservation). Successful responses retain release tokens in this tab’s session storage. The list API returns no release credentials, so another tab or client cannot release these reservations from this page.
 
