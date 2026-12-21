@@ -1,30 +1,30 @@
 /* Port-Light frontend */
 
-import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=133';
-import { errorText, escapeHtml, t } from './text.js?v=133';
-import { moveChipFocus, trapTab } from './a11y.js?v=133';
+import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=134';
+import { errorText, escapeHtml, t } from './text.js?v=134';
+import { moveChipFocus, trapTab } from './a11y.js?v=134';
 import {
   grid, hostBoards, hostSwitcher, summary,
   detailPanel, detailBackdrop,
   searchInput, rangeStartInput, rangeEndInput,
   sortSelect, unhideBtn,
   syncHeaderHeight, markRefreshed, setSyncError,
-} from './dom.js?v=133';
-import { openModal, closeModals, modalOpen } from './modal.js?v=133';
-import { applyRoute as updateRoute } from './router.js?v=133';
-import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=133';
-import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=133';
-import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash } from './hosts.js?v=133';
-import { refreshFleet } from './fleet.js?v=133';
-import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=133';
-import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=133';
-import { mountManagementPage } from './management.js?v=133';
-import { mountActionMenu } from './action-menu.js?v=133';
-import { mountDoctorPage } from './doctor.js?v=133';
-import { renderUiLinks } from './ui-links.js?v=133';
-import { mountWorkspacePage } from './workspace.js?v=133';
-import { observeSelects, enhanceSelects } from './select.js?v=133';
-import { syncSupporterHeader } from './supporter-header.js?v=133';
+} from './dom.js?v=134';
+import { openModal, closeModals, modalOpen } from './modal.js?v=134';
+import { applyRoute as updateRoute } from './router.js?v=134';
+import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=134';
+import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=134';
+import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash } from './hosts.js?v=134';
+import { refreshFleet } from './fleet.js?v=134';
+import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=134';
+import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=134';
+import { mountManagementPage } from './management.js?v=134';
+import { mountActionMenu } from './action-menu.js?v=134';
+import { mountDoctorPage } from './doctor.js?v=134';
+import { renderUiLinks } from './ui-links.js?v=134';
+import { mountWorkspacePage } from './workspace.js?v=134';
+import { observeSelects, enhanceSelects } from './select.js?v=134';
+import { syncSupporterHeader } from './supporter-header.js?v=134';
 
 (function () {
   'use strict';

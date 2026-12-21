@@ -35,7 +35,7 @@ test('warning provides upgrade guidance without exposing raw diagnostic data', (
   assert.doesNotMatch(html, /secret|private\/config/);
   const remote = scanWarningMarkup({ scan_complete: false }, 'peer0001', 'board');
   assert.match(remote, /scanner\.diagnostics\.remote/);
-  assert.doesNotMatch(remote, /#\/settings\/occupancy/);
+  assert.doesNotMatch(remote, /#\/settings\/hosts/);
 });
 
 test('warning opens only from the info icon on pointer hover and dismisses with Escape', () => {

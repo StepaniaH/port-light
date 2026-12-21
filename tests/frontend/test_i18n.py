@@ -202,7 +202,8 @@ def test_scanner_guidance_is_adapted_in_every_locale():
     for code in CODES:
         tree = json.loads((LOCALES_DIR / f"{code}.json").read_text(encoding="utf-8"))
         diagnostics = tree["scanner"]["diagnostics"]
-        assert tree["settings"]["nav"]["occupancy"] in diagnostics["selection"], code
+        assert tree["settings"]["title"] in diagnostics["selection"], code
+        assert tree["settings"]["nav"]["hosts"] in diagnostics["selection"], code
         assert "group_add" in tree["settings"]["scanners"]["docker"]["remediation"], code
         for command in ("docker compose up -d", "docker compose restart"):
             assert command in diagnostics["upgrade"], (code, command)

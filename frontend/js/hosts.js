@@ -1,8 +1,8 @@
 /* Host catalog, occupancy selectors, and route URLs. */
 
-import { S } from './state.js?v=133';
-import { t } from './text.js?v=133';
-import { usesFocusedFleet } from './fleet.js?v=133';
+import { S } from './state.js?v=134';
+import { t } from './text.js?v=134';
+import { usesFocusedFleet } from './fleet.js?v=134';
 
   export function hasPeers() {
     return !!(S.hostCatalog.peers && S.hostCatalog.peers.length);

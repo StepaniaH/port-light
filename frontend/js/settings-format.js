@@ -1,5 +1,5 @@
 /* Shared settings markup. */
-import { t, escapeHtml } from './text.js?v=133';
+import { t, escapeHtml } from './text.js?v=134';
 
   export function choiceLabel(c) {
     return t('choice.' + c);

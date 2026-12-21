@@ -1,7 +1,7 @@
 /* Locale menu and theme selection controls. */
-import { S, CORE_THEMES, PALETTE_VARIANTS, CUSTOM_PREFIX, resolveMode, paletteAvailable } from './state.js?v=133';
-import { t, escapeHtml } from './text.js?v=133';
-import { choiceLabel } from './settings-format.js?v=133';
+import { S, CORE_THEMES, PALETTE_VARIANTS, CUSTOM_PREFIX, resolveMode, paletteAvailable } from './state.js?v=134';
+import { t, escapeHtml } from './text.js?v=134';
+import { choiceLabel } from './settings-format.js?v=134';
 
   export function localeCopyHtml(c) {
     var native;

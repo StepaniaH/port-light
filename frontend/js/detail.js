@@ -1,19 +1,19 @@
 /* Port detail drawer: desktop side panel, mobile modal, hide/unhide actions. */
 
-import { S, saveView } from './state.js?v=133';
-import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=133';
-import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=133';
-import { trapTab } from './a11y.js?v=133';
-import { api, fetchHostOccupancy } from './api.js?v=133';
-import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost } from './hosts.js?v=133';
-import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=133';
+import { S, saveView } from './state.js?v=134';
+import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=134';
+import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=134';
+import { trapTab } from './a11y.js?v=134';
+import { api, fetchHostOccupancy } from './api.js?v=134';
+import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost } from './hosts.js?v=134';
+import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=134';
 import {
   render, syncHiddenButton, getKnownForFree, hiddenOccupancy, buildSearchContext,
   getCellLabel, showCopyToast, applyPendingGridFocus, freeStub, pendingStub,
   portFromList,
-} from './grid.js?v=133';
-import { closeModals, modalOpen, openModal } from './modal.js?v=133';
-import { portUiLinksHtml } from './ui-links.js?v=133';
+} from './grid.js?v=134';
+import { closeModals, modalOpen, openModal } from './modal.js?v=134';
+import { portUiLinksHtml } from './ui-links.js?v=134';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 const CONTAINER_STATUSES = new Set([

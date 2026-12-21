@@ -1,15 +1,15 @@
 /* Grid view: summary bar, host columns, occupancy cells, filters/sort/search. */
 
-import { groupPorts, portRuns } from './port-groups.js?v=133';
-import { S } from './state.js?v=133';
-import { t, tx, collate, escapeHtml, safeHref } from './text.js?v=133';
-import { KIND_MATCHERS } from './kinds.js?v=133';
-import { isLease } from './leases.js?v=133';
-import { cardBindAddresses, summarizeBindAddresses } from './bind-addresses.js?v=133';
-import { scanWarningMarkup, scanWarningState, wireScanWarnings } from './scan-warning.js?v=133';
-import { appEl, grid, hostBoards, hostSwitcher, summary, detailPanel, searchInput, unhideBtn, syncHeaderHeight } from './dom.js?v=133';
-import { hasPeers, listedHosts, displayedHosts, usesFocusedHostView, hostById, hostName, dataForHost, portApiUrl } from './hosts.js?v=133';
-import { api } from './api.js?v=133';
+import { groupPorts, portRuns } from './port-groups.js?v=134';
+import { S } from './state.js?v=134';
+import { t, tx, collate, escapeHtml, safeHref } from './text.js?v=134';
+import { KIND_MATCHERS } from './kinds.js?v=134';
+import { isLease } from './leases.js?v=134';
+import { cardBindAddresses, summarizeBindAddresses } from './bind-addresses.js?v=134';
+import { scanWarningMarkup, scanWarningState, wireScanWarnings } from './scan-warning.js?v=134';
+import { appEl, grid, hostBoards, hostSwitcher, summary, detailPanel, searchInput, unhideBtn, syncHeaderHeight } from './dom.js?v=134';
+import { hasPeers, listedHosts, displayedHosts, usesFocusedHostView, hostById, hostName, dataForHost, portApiUrl } from './hosts.js?v=134';
+import { api } from './api.js?v=134';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 function safeStatus(status) {
