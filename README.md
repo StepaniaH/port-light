@@ -16,8 +16,14 @@ A self-hosted port occupancy map for one machine or a fleet of up to 32 peers. I
 [Website](https://portlight.stepaniah.me) · [Quick start](#quick-start) · [Documentation](docs/README.md) · [Configuration](docs/configuration.md) · [Sponsors](#sponsors) · [Support](#support-port-light)
 
 <p align="center">
-  <img src="docs/screenshots/dashboard.png" alt="Port-Light dashboard showing two adaptive host boards">
+  <img src="docs/screenshots/demo.webp" alt="Port-Light interactive demo: two-host port map, instant search, conflict inspection, and replacement Compose YAML">
 </p>
+<details>
+  <summary>Static full-resolution dashboard preview</summary>
+  <p align="center">
+    <img src="docs/screenshots/dashboard.png" alt="Port-Light dashboard showing two adaptive host boards">
+  </p>
+</details>
 
 <p align="center"><sub>Sponsored by <a href="https://nodefinch.com"><strong>NodeFinch</strong></a> — keep an eye on the servers you run · <a href="#sponsors">Become a sponsor</a></sub></p>
 

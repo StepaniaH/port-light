@@ -16,8 +16,14 @@
 [官网](https://portlight.stepaniah.me/?lang=zh-CN) · [快速开始](#快速开始) · [文档中心](docs/README.md) · [配置说明](docs/configuration.md) · [赞助商](#赞助商) · [支持项目](#支持-port-light)
 
 <p align="center">
-  <img src="docs/screenshots/dashboard.png" alt="Port-Light 双主机自适应端口看板">
+  <img src="docs/screenshots/demo.webp" alt="Port-Light 交互演示：双主机端口地图、即时搜索、冲突详情排查与替代 Compose YAML 建议">
 </p>
+<details>
+  <summary>查看静态高清看板截图</summary>
+  <p align="center">
+    <img src="docs/screenshots/dashboard.png" alt="Port-Light 双主机自适应端口看板">
+  </p>
+</details>
 
 <p align="center"><sub>由 <a href="https://nodefinch.com/zh-hans/"><strong>NodeFinch</strong></a> 赞助 — 随时掌握你管理的服务器 · <a href="#赞助商">成为赞助商</a></sub></p>
 
