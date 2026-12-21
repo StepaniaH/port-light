@@ -1,7 +1,7 @@
 /* HTTP requests and conditional occupancy fetches. */
 
-import { S } from './state.js?v=132';
-import { occupancyUrl } from './hosts.js?v=132';
+import { S } from './state.js?v=133';
+import { occupancyUrl } from './hosts.js?v=133';
 
   export function apiHeaders(extra) {
     const headers = Object.assign({}, extra || {});

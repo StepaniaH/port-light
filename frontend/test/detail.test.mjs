@@ -431,3 +431,119 @@ test('port history ignores mismatched port payloads and prototype state keys', a
   assert.match(protoHistory.innerHTML, /constructor/);
   assert.doesNotMatch(protoHistory.innerHTML, /function Object/);
 });
+
+test('syncOpenDetail is a no-op on polls where the inspected port did not change', async () => {
+  S.route = { name: 'port', port: 45000, hostId: 'local' };
+  S.selectedPort = 45000;
+  S.selectedHostId = 'local';
+  S.currentData = {
+    ports: [row(45000)],
+    summary: { scan_complete: true, stale: false, hidden_locked: false },
+  };
+  let historyCalls = 0;
+  globalThis.fetch = async url => {
+    if (String(url).includes('/history')) {
+      historyCalls += 1;
+      return { ok: true, json: async () => ({ port: 45000, events: [{ ts: 1700000000, state: 'used', holders: ['app'] }] }) };
+    }
+    return { ok: false, status: 404 };
+  };
+  showPortDetail(45000);
+  await flush();
+  assert.equal(historyCalls, 1);
+  const headingBefore = detail.querySelector('h2');
+  const historyBefore = detail.querySelector('#detail-history');
+  assert.ok(headingBefore);
+  assert.equal(historyBefore.hidden, false);
+
+  // Another port appears on poll while port 45000 itself is unchanged.
+  S.currentData = {
+    ports: [row(45000), row(45001)],
+    summary: { scan_complete: true, stale: false, hidden_locked: false },
+  };
+  syncOpenDetail();
+  await flush();
+  assert.equal(detail.querySelector('h2'), headingBefore, 'detail DOM must not be rebuilt on no-op poll');
+  assert.equal(historyCalls, 1, 'history must not be re-fetched on no-op poll');
+
+  // When port 45000 updates, previous history stays visible while fresh history loads in background.
+  let resolveFreshHistory;
+  globalThis.fetch = url => {
+    if (String(url).includes('/history')) {
+      historyCalls += 1;
+      return new Promise(resolve => { resolveFreshHistory = resolve; });
+    }
+    return Promise.resolve({ ok: false, status: 404 });
+  };
+  S.currentData = {
+    ports: [{ ...row(45000), manual_label: 'renamed-demo' }],
+    summary: { scan_complete: true, stale: false, hidden_locked: false },
+  };
+  syncOpenDetail();
+  const pendingHistory = detail.querySelector('#detail-history');
+  assert.ok(pendingHistory);
+  assert.equal(pendingHistory.hasAttribute('hidden'), false, 'history stays visible while refreshing same port');
+  assert.match(pendingHistory.innerHTML, /app/);
+  assert.match(detail.innerHTML, /renamed-demo/);
+
+  resolveFreshHistory({
+    ok: true,
+    json: async () => ({ port: 45000, events: [{ ts: 1700000060, state: 'configured', holders: ['new-holder'] }] }),
+  });
+  await flush();
+  assert.match(detail.querySelector('#detail-history').innerHTML, /new-holder/);
+  assert.equal(historyCalls, 2);
+});
+
+test('renderDetail keeps desktop focus on .port-cell and #search, but focuses closeBtn in mobile modal', () => {
+  const prevMatchMedia = window.matchMedia;
+  const panel = document.getElementById('detail-panel');
+  const prevContains = panel.classList.contains;
+  try {
+    globalThis.fetch = async () => ({ ok: false });
+    panel.classList.contains = cls => cls === 'hidden';
+
+    // Desktop with focused .port-cell: preserve focus for arrow-key grid browsing.
+    window.matchMedia = () => ({ matches: false });
+    const cell = document.createElement('button');
+    cell.setAttribute('class', 'port-cell used');
+    cell.focus();
+    renderDetail(row(45000));
+    assert.equal(document.activeElement, cell, 'desktop focus stays on .port-cell');
+
+    // Desktop with focused #search: preserve focus on #search.
+    const search = document.createElement('input');
+    search.setAttribute('id', 'search');
+    search.focus();
+    renderDetail(row(45000));
+    assert.equal(document.activeElement, search, 'desktop focus stays on #search');
+
+    // Desktop with no external grid/search focus: focus closeBtn.
+    document.activeElement = null;
+    renderDetail(row(45000));
+    assert.equal(document.activeElement, detail.querySelector('[data-close-detail]'));
+
+    // Mobile modal overlay (<= 900px): always focus closeBtn even if .port-cell had focus.
+    window.matchMedia = q => ({ matches: q.includes('900px') });
+    cell.focus();
+    renderDetail(row(45000));
+    assert.equal(document.activeElement, detail.querySelector('[data-close-detail]'));
+  } finally {
+    window.matchMedia = prevMatchMedia;
+    panel.classList.contains = prevContains;
+  }
+});
+
+test('renderDetail omits empty action-row when no port UI links are configured', () => {
+  globalThis.fetch = async () => ({ ok: false });
+  S.meta = { ui_links: [] };
+  S.selectedHostId = 'local';
+  renderDetail(row(45000));
+  const localRows = detail.querySelectorAll('.action-row');
+  assert.equal(localRows.length, 1, 'only the Hide/Delete action row renders on local');
+  assert.ok(localRows[0].querySelector('[data-hide-port]'));
+
+  S.selectedHostId = PEER;
+  renderDetail(row(45000));
+  assert.equal(detail.querySelectorAll('.action-row').length, 0, 'no empty action-row on remote peer');
+});

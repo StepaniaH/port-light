@@ -1,8 +1,8 @@
 /* Host catalog, occupancy selectors, and route URLs. */
 
-import { S } from './state.js?v=132';
-import { t } from './text.js?v=132';
-import { usesFocusedFleet } from './fleet.js?v=132';
+import { S } from './state.js?v=133';
+import { t } from './text.js?v=133';
+import { usesFocusedFleet } from './fleet.js?v=133';
 
   export function hasPeers() {
     return !!(S.hostCatalog.peers && S.hostCatalog.peers.length);
@@ -98,12 +98,18 @@ import { usesFocusedFleet } from './fleet.js?v=132';
         scanners: m.scanners || null,
       };
     });
-    if (usesFocusedHostView() && S.selectedPort !== null) {
-      const shownIds = new Set(visible.map(function (h) { return h.id; }));
-      const detailPeers = listedHosts()
-        .filter(function (h) { return !shownIds.has(h.id); })
-        .map(function (h) { return detailPeerSlice(h.id, S.selectedPort); });
-      return JSON.stringify({ boards: boards, detailPort: S.selectedPort, detailPeers: detailPeers });
+    if (usesFocusedHostView()) {
+      const tabErrors = listedHosts().map(function (h) {
+        return (S.hostMaps[h.id] && S.hostMaps[h.id].error) || '';
+      });
+      if (S.selectedPort !== null) {
+        const shownIds = new Set(visible.map(function (h) { return h.id; }));
+        const detailPeers = listedHosts()
+          .filter(function (h) { return !shownIds.has(h.id); })
+          .map(function (h) { return detailPeerSlice(h.id, S.selectedPort); });
+        return JSON.stringify({ boards: boards, tabErrors: tabErrors, detailPort: S.selectedPort, detailPeers: detailPeers });
+      }
+      return JSON.stringify({ boards: boards, tabErrors: tabErrors });
     }
     return JSON.stringify(boards);
   }

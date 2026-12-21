@@ -133,6 +133,11 @@ test('tabs layout fingerprint reflects background peer changes for the open deta
       S.hostMaps[PEER] = { data: { ports: [{ port: 8080, status: 'used', process: 'nas-app' }], summary: { scan_complete: true } } };
       assert.equal(occupancyFingerprint(), closedBefore, 'background peer changes do not churn grid when drawer is closed');
 
+      S.hostMaps[PEER] = { ...S.hostMaps[PEER], error: 'down' };
+      assert.notEqual(occupancyFingerprint(), closedBefore, 'background peer error updates tab indicator even when drawer is closed');
+      S.hostMaps[PEER] = { data: S.hostMaps[PEER].data, error: '' };
+      assert.equal(occupancyFingerprint(), closedBefore, 'cleared peer error restores fingerprint');
+
       S.selectedPort = 8080;
       const openLoaded = occupancyFingerprint();
       S.hostMaps[PEER] = { error: 'down', data: S.hostMaps[PEER].data };

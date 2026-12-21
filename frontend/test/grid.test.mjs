@@ -5,7 +5,7 @@ import './helpers/env.mjs';
 
 const version = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8').match(/\?v=(\d+)/)[1];
 const { S } = await import('../js/state.js?v=' + version);
-const { bindAddressView, buildSearchContext, matchesFilter, renderGrid, renderHostBoards, renderSummary, renderScanners, snapshotGridFocus } = await import('../js/grid.js?v=' + version);
+const { bindAddressView, buildSearchContext, matchesFilter, renderGrid, renderHostBoards, renderHostSwitcher, renderSummary, renderScanners, sizeHostBoards, snapshotGridFocus } = await import('../js/grid.js?v=' + version);
 
 test('machine descriptions are optional escaped text below each title', () => {
   const previous = { settings: S.settings, hostCatalog: S.hostCatalog, hostMaps: S.hostMaps, focusHostId: S.focusHostId };
@@ -237,5 +237,154 @@ test('grid and summary neutralize hostile peer payloads in numeric and status fi
   } finally {
     Object.assign(S, previous);
     root.remove();
+  }
+});
+
+test('renderHostBoards reuses host shells, patches only changed boards, and marks stale error state', () => {
+  const previous = {
+    settings: S.settings,
+    hostCatalog: S.hostCatalog,
+    hostMaps: S.hostMaps,
+    focusHostId: S.focusHostId,
+    selectedHostId: S.selectedHostId,
+    selectedPort: S.selectedPort,
+  };
+  const boards = document.getElementById('host-boards');
+  const switcher = document.getElementById('host-switcher');
+  try {
+    S.settings = { ...S.settings, host_layout: 'waterfall' };
+    S.focusHostId = 'local';
+    S.selectedHostId = 'local';
+    S.selectedPort = null;
+    S.hostCatalog = {
+      local: { id: 'local', name: 'Hub', local: true, description: 'Primary' },
+      peers: [{ id: 'peer0001', name: 'NAS', description: 'Tailscale · 100.64.0.12' }],
+    };
+    const localPort = { port: 8080, status: 'used', process: 'nginx', protocol: 'tcp' };
+    S.hostMaps = {
+      local: { data: { ports: [localPort], summary: { scan_complete: true, used: 1, configured: 0, free: 99 } } },
+    };
+    boards.innerHTML = '';
+    renderHostBoards();
+    const initialBoards = boards.querySelectorAll('.host-board');
+    assert.equal(initialBoards.length, 2);
+    const localCellBefore = boards.querySelector('#host-grid-local .port-cell');
+    assert.ok(localCellBefore, 'local rendered immediately while peer is still loading');
+    assert.match(boards.querySelector('#host-grid-peer0001').innerHTML, /hosts\.loading/);
+
+    S.hostMaps.peer0001 = {
+      data: { ports: [{ port: 3000, status: 'used', process: 'plex', protocol: 'tcp' }], summary: { scan_complete: true, used: 1, configured: 0, free: 99 } },
+    };
+    renderHostBoards();
+    const afterPeerBoards = boards.querySelectorAll('.host-board');
+    assert.equal(afterPeerBoards[0], initialBoards[0], 'local board shell reused in place');
+    assert.equal(afterPeerBoards[1], initialBoards[1], 'peer board shell reused in place');
+    assert.equal(boards.querySelector('#host-grid-local .port-cell'), localCellBefore, 'unchanged local grid DOM not rebuilt');
+    assert.ok(boards.querySelector('#host-grid-peer0001 .port-cell[data-port="3000"]'), 'peer board patched in place');
+
+    // Unreachable peer retaining cached data gets .is-error on board and error dot on tab chip.
+    S.hostMaps.peer0001 = { ...S.hostMaps.peer0001, error: 'down' };
+    renderHostBoards();
+    renderHostSwitcher();
+    assert.match(afterPeerBoards[1].className, /\bis-error\b/);
+    assert.ok(boards.querySelector('#host-grid-peer0001 .port-cell[data-port="3000"]'), 'stale ports stay visible under dimmed board');
+    const peerTab = switcher.querySelector('[data-host-switch="peer0001"]');
+    assert.ok(peerTab);
+    assert.match(peerTab.className, /\bis-error\b/);
+    assert.ok(peerTab.querySelector('.host-chip-error'));
+
+    // Unreachable peer without cached data clears the loading placeholder.
+    S.hostMaps.peer0001 = { error: 'auth' };
+    renderHostBoards();
+    assert.equal(boards.querySelector('#host-grid-peer0001').innerHTML, '');
+  } finally {
+    Object.assign(S, previous);
+    boards.innerHTML = '';
+    switcher.innerHTML = '';
+  }
+});
+
+test('sizeHostBoards batches height reads before writes and skips masonry spans in single-column mode', () => {
+  const previousSettings = S.settings;
+  const previousMatchMedia = window.matchMedia;
+  try {
+    S.settings = { ...S.settings, host_layout: 'waterfall' };
+    window.matchMedia = () => ({ matches: false });
+    const events = [];
+    const makeBoard = (id, height) => {
+      let rowEnd = '';
+      return {
+        getBoundingClientRect() {
+          events.push('read:' + id);
+          return { height };
+        },
+        style: {
+          get gridRowEnd() { return rowEnd; },
+          set gridRowEnd(val) {
+            events.push('write:' + id + '=' + val);
+            rowEnd = val;
+          },
+        },
+      };
+    };
+    const b1 = makeBoard('a', 120.2);
+    const b2 = makeBoard('b', 200);
+    sizeHostBoards([b1, b2]);
+    assert.deepEqual(events, ['read:a', 'read:b', 'write:a=span 137', 'write:b=span 216']);
+
+    // Single-column mobile viewport clears gridRowEnd without calling getBoundingClientRect.
+    events.length = 0;
+    window.matchMedia = q => ({ matches: q.includes('900px') });
+    sizeHostBoards([b1, b2]);
+    assert.deepEqual(events, ['write:a=', 'write:b=']);
+
+    // Tabs layout also clears gridRowEnd even on wide viewports.
+    window.matchMedia = () => ({ matches: false });
+    sizeHostBoards([b1]);
+    events.length = 0;
+    S.settings = { ...S.settings, host_layout: 'tabs' };
+    sizeHostBoards([b1]);
+    assert.deepEqual(events, ['write:a=']);
+  } finally {
+    S.settings = previousSettings;
+    window.matchMedia = previousMatchMedia;
+  }
+});
+
+test('multi-host search matches machine names and descriptions', () => {
+  const previous = {
+    searchTerm: S.searchTerm,
+    searchPortNum: S.searchPortNum,
+    hostCatalog: S.hostCatalog,
+    hostMaps: S.hostMaps,
+    settings: S.settings,
+  };
+  const localRoot = document.createElement('div');
+  const peerRoot = document.createElement('div');
+  document.body.appendChild(localRoot);
+  document.body.appendChild(peerRoot);
+  try {
+    S.hostCatalog = {
+      local: { id: 'local', name: 'Hub', local: true, description: 'Office router' },
+      peers: [{ id: 'peer0001', name: 'NAS', description: 'Tailscale · 100.64.0.12' }],
+    };
+    const localRows = [{ port: 8080, status: 'used', process: 'caddy', protocol: 'tcp' }];
+    const peerRows = [{ port: 9000, status: 'used', process: 'minio', protocol: 'tcp' }];
+    S.searchPortNum = null;
+    S.searchTerm = 'nas';
+    renderGrid(localRows, localRoot, { ports: localRows, summary: { scan_complete: true } }, 'local');
+    renderGrid(peerRows, peerRoot, { ports: peerRows, summary: { scan_complete: true } }, 'peer0001');
+    assert.equal(localRoot.querySelectorAll('.port-cell').length, 0);
+    assert.equal(peerRoot.querySelectorAll('.port-cell').length, 1);
+
+    S.searchTerm = '100.64.0.12';
+    renderGrid(localRows, localRoot, { ports: localRows, summary: { scan_complete: true } }, 'local');
+    renderGrid(peerRows, peerRoot, { ports: peerRows, summary: { scan_complete: true } }, 'peer0001');
+    assert.equal(localRoot.querySelectorAll('.port-cell').length, 0);
+    assert.equal(peerRoot.querySelectorAll('.port-cell').length, 1);
+  } finally {
+    Object.assign(S, previous);
+    localRoot.remove();
+    peerRoot.remove();
   }
 });

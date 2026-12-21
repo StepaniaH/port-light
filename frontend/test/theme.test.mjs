@@ -101,6 +101,43 @@ test('new light palettes keep text, tinted status labels, and primary buttons re
   }
 });
 
+test('success token tracks --free, solarized light text and rose-pine dark --free pass AA contrast', () => {
+  const rootTokens = tokens(':root,\n[data-mode="dark"]');
+  assert.equal(rootTokens['--success'], 'var(--free)');
+  const lightTokens = tokens('[data-mode="light"]');
+  assert.equal(lightTokens['--success'], undefined, 'light mode inherits --success: var(--free)');
+
+  const solarizedLight = tokens('[data-palette="solarized"][data-mode="light"]');
+  for (const background of ['bg', 'elevated', 'card', 'card-hover']) {
+    for (const foreground of ['text', 'text-dim']) {
+      assert.ok(
+        contrast(rgb(solarizedLight['--' + foreground]), rgb(solarizedLight['--' + background])) >= 4.5,
+        `solarized/light: ${foreground} on ${background}`,
+      );
+    }
+  }
+
+  const rosePineDark = tokens('[data-palette="rose-pine"][data-mode="dark"]');
+  for (const background of ['bg', 'elevated', 'card', 'card-hover']) {
+    assert.ok(
+      contrast(rgb(rosePineDark['--free']), rgb(rosePineDark['--' + background])) >= 4.5,
+      `rose-pine/dark: free on ${background}`,
+    );
+  }
+});
+
+test('CSS composes port-cell focus rings over selected/conflict shadows and covers header in mobile detail modal', () => {
+  assert.match(css, /\.port-cell\.conflict\.selected,\s*\.port-cell\.conflict\.search-hit\s*\{[^}]*inset 0 2px 0 var\(--conflict\),\s*inset 0 0 0 1px var\(--accent\)/);
+  assert.match(css, /\.port-cell\.selected:focus-visible,\s*\.port-cell\.search-hit:focus-visible\s*\{[^}]*var\(--focus\)/);
+  assert.match(css, /\.port-cell\.conflict:focus-visible\s*\{[^}]*inset 0 2px 0 var\(--conflict\),\s*var\(--focus\)/);
+  assert.match(css, /\.port-cell\.conflict\.selected:focus-visible,\s*\.port-cell\.conflict\.search-hit:focus-visible\s*\{[^}]*inset 0 2px 0 var\(--conflict\),\s*inset 0 0 0 1px var\(--accent\),\s*var\(--focus\)/);
+  const mobileDetailBlock = css.slice(css.indexOf('@media (max-width: 900px) {\n  #app.detail-open'));
+  const mobileDetailEnd = mobileDetailBlock.indexOf('\n}\n');
+  const mobileDetailCss = mobileDetailBlock.slice(0, mobileDetailEnd);
+  assert.match(mobileDetailCss, /#detail-backdrop\s*\{[^}]*inset:\s*0;/);
+  assert.match(mobileDetailCss, /#detail-panel\s*\{[^}]*top:\s*0;/);
+});
+
 test('cached appearance bootstrap and runtime preserve every palette across system modes', () => {
   assert.match(html, new RegExp('<script src="/static/boot\\.js\\?v=' + version[1] + '"></script>'));
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/i);

@@ -1,19 +1,19 @@
 /* Port detail drawer: desktop side panel, mobile modal, hide/unhide actions. */
 
-import { S, saveView } from './state.js?v=132';
-import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=132';
-import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=132';
-import { trapTab } from './a11y.js?v=132';
-import { api, fetchHostOccupancy } from './api.js?v=132';
-import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost } from './hosts.js?v=132';
-import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=132';
+import { S, saveView } from './state.js?v=133';
+import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=133';
+import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=133';
+import { trapTab } from './a11y.js?v=133';
+import { api, fetchHostOccupancy } from './api.js?v=133';
+import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost } from './hosts.js?v=133';
+import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=133';
 import {
   render, syncHiddenButton, getKnownForFree, hiddenOccupancy, buildSearchContext,
   getCellLabel, showCopyToast, applyPendingGridFocus, freeStub, pendingStub,
   portFromList,
-} from './grid.js?v=132';
-import { closeModals, modalOpen, openModal } from './modal.js?v=132';
-import { portUiLinksHtml } from './ui-links.js?v=132';
+} from './grid.js?v=133';
+import { closeModals, modalOpen, openModal } from './modal.js?v=133';
+import { portUiLinksHtml } from './ui-links.js?v=133';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 const CONTAINER_STATUSES = new Set([
@@ -32,6 +32,27 @@ function hostSnapshotState(hostId) {
     hiddenLocked: !!(summaryData && summaryData.hidden_locked),
     unavailable: !!(summaryData && (summaryData.scan_complete !== true || summaryData.stale)),
   };
+}
+
+function currentLocale() {
+  return window.PortLightI18n?.locale?.() || 'en';
+}
+
+function detailRowSignature(row) {
+  try {
+    return JSON.stringify(row);
+  } catch (e) {
+    return '';
+  }
+}
+
+function detailLeaseText(row) {
+  return row && isLease(row) ? fmtRemaining(remainingSeconds(row.expires_at)) : '';
+}
+
+function detailUiLinksHtml(port, hostId, locale) {
+  if (hostId && hostId !== 'local') return '';
+  return portUiLinksHtml(S.meta.ui_links, port, locale);
 }
 
 let shownDetail = null;
@@ -89,6 +110,7 @@ export function configureDetail(actions) {
     const hostId = S.selectedHostId || 'local';
     const gen = ++S.portDetailGen;
     const snapState = hostSnapshotState(hostId);
+    const locale = currentLocale();
     const local = portFromList(port, hostId);
     if (local) {
       S.detailShownPort = port;
@@ -96,11 +118,15 @@ export function configureDetail(actions) {
         hostId,
         port,
         row: local,
+        rowKey: detailRowSignature(local),
         fromList: true,
         pending: false,
         hiddenLocked: snapState.hiddenLocked,
         unavailable: snapState.unavailable,
         showHidden: S.showHidden,
+        locale,
+        leaseText: detailLeaseText(local),
+        uiLinksHtml: detailUiLinksHtml(port, hostId, locale),
         otherHtml: '',
       };
       renderDetail(local);
@@ -112,11 +138,15 @@ export function configureDetail(actions) {
       hostId,
       port,
       row: stub,
+      rowKey: detailRowSignature(stub),
       fromList: false,
       pending: !!stub._pending,
       hiddenLocked: snapState.hiddenLocked,
       unavailable: snapState.unavailable,
       showHidden: S.showHidden,
+      locale,
+      leaseText: detailLeaseText(stub),
+      uiLinksHtml: detailUiLinksHtml(port, hostId, locale),
       otherHtml: '',
     };
     renderDetail(stub);
@@ -133,15 +163,20 @@ export function configureDetail(actions) {
           is_hidden: false,
         });
         const latestState = hostSnapshotState(openedHost);
+        const latestLocale = currentLocale();
         shownDetail = {
           hostId: openedHost,
           port,
           row: missingRow,
+          rowKey: detailRowSignature(missingRow),
           fromList: false,
           pending: false,
           hiddenLocked: latestState.hiddenLocked,
           unavailable: latestState.unavailable,
           showHidden: S.showHidden,
+          locale: latestLocale,
+          leaseText: '',
+          uiLinksHtml: '',
           otherHtml: '',
         };
         renderDetail(missingRow);
@@ -151,16 +186,21 @@ export function configureDetail(actions) {
         if (res.status === 503) {
           const unavailableRow = { ...pendingStub(port), _pending: false, _unavailable: true };
           const latestState = hostSnapshotState(openedHost);
+          const latestLocale = currentLocale();
           S.detailShownPort = port;
           shownDetail = {
             hostId: openedHost,
             port,
             row: unavailableRow,
+            rowKey: detailRowSignature(unavailableRow),
             fromList: false,
             pending: false,
             hiddenLocked: latestState.hiddenLocked,
             unavailable: true,
             showHidden: S.showHidden,
+            locale: latestLocale,
+            leaseText: '',
+            uiLinksHtml: '',
             otherHtml: '',
           };
           renderDetail(unavailableRow);
@@ -176,15 +216,20 @@ export function configureDetail(actions) {
       if (!row || gen !== S.portDetailGen || S.selectedPort !== port || S.selectedHostId !== openedHost) return;
       if (row.known_service) S.knownCache[port] = row.known_service;
       const latestState = hostSnapshotState(openedHost);
+      const latestLocale = currentLocale();
       shownDetail = {
         hostId: openedHost,
         port,
         row,
+        rowKey: detailRowSignature(row),
         fromList: false,
         pending: false,
         hiddenLocked: latestState.hiddenLocked,
         unavailable: latestState.unavailable,
         showHidden: S.showHidden,
+        locale: latestLocale,
+        leaseText: detailLeaseText(row),
+        uiLinksHtml: detailUiLinksHtml(port, openedHost, latestLocale),
         otherHtml: '',
       };
       renderDetail(row);
@@ -200,19 +245,50 @@ export function configureDetail(actions) {
     if (S.selectedPort === null) return;
     const hostId = S.selectedHostId || 'local';
     const entry = portFromList(S.selectedPort, hostId);
+    const snapState = hostSnapshotState(hostId);
+    const locale = currentLocale();
+    const sameRendered =
+      S.detailShownPort === S.selectedPort &&
+      shownDetail &&
+      shownDetail.port === S.selectedPort &&
+      shownDetail.hostId === hostId &&
+      !detailPanel.classList.contains('hidden') &&
+      detailContent.childNodes.length > 0;
     if (entry) {
-      const snapState = hostSnapshotState(hostId);
+      const rowKey = detailRowSignature(entry);
+      const nextOtherHtml = otherMachinesHtml(S.selectedPort, hostId);
+      const leaseText = detailLeaseText(entry);
+      const uiLinksHtml = detailUiLinksHtml(S.selectedPort, hostId, locale);
+      if (
+        sameRendered &&
+        shownDetail.fromList &&
+        !shownDetail.pending &&
+        shownDetail.rowKey === rowKey &&
+        shownDetail.otherHtml === nextOtherHtml &&
+        shownDetail.hiddenLocked === snapState.hiddenLocked &&
+        shownDetail.unavailable === snapState.unavailable &&
+        shownDetail.showHidden === S.showHidden &&
+        shownDetail.locale === locale &&
+        shownDetail.leaseText === leaseText &&
+        shownDetail.uiLinksHtml === uiLinksHtml
+      ) {
+        return;
+      }
       S.detailShownPort = S.selectedPort;
       shownDetail = {
         hostId,
         port: S.selectedPort,
         row: entry,
+        rowKey,
         fromList: true,
         pending: false,
         hiddenLocked: snapState.hiddenLocked,
         unavailable: snapState.unavailable,
         showHidden: S.showHidden,
-        otherHtml: '',
+        locale,
+        leaseText,
+        uiLinksHtml,
+        otherHtml: nextOtherHtml,
       };
       renderDetail(entry);
       return;
@@ -221,12 +297,7 @@ export function configureDetail(actions) {
       closeDetail(true);
       return;
     }
-    const snapState = hostSnapshotState(hostId);
-    const matchesShown = S.detailShownPort === S.selectedPort &&
-      shownDetail &&
-      shownDetail.port === S.selectedPort &&
-      shownDetail.hostId === hostId &&
-      !shownDetail.fromList;
+    const matchesShown = sameRendered && !shownDetail.fromList;
     if (!matchesShown ||
         shownDetail.hiddenLocked !== snapState.hiddenLocked ||
         shownDetail.unavailable !== snapState.unavailable ||
@@ -237,7 +308,15 @@ export function configureDetail(actions) {
     }
     if (shownDetail.pending) return;
     const nextOtherHtml = otherMachinesHtml(S.selectedPort, hostId);
-    if (nextOtherHtml !== shownDetail.otherHtml) {
+    const uiLinksHtml = detailUiLinksHtml(S.selectedPort, hostId, locale);
+    if (
+      nextOtherHtml !== shownDetail.otherHtml ||
+      locale !== shownDetail.locale ||
+      uiLinksHtml !== shownDetail.uiLinksHtml
+    ) {
+      shownDetail.locale = locale;
+      shownDetail.uiLinksHtml = uiLinksHtml;
+      shownDetail.otherHtml = nextOtherHtml;
       renderDetail(shownDetail.row);
     }
   }
@@ -498,16 +577,34 @@ export function configureDetail(actions) {
       else if (active.hasAttribute('data-label-input')) keep = 'label';
     }
 
+    const locale = currentLocale();
     if ((!S.selectedHostId || S.selectedHostId === 'local') && !p._pending && !p._unavailable && !p._missing) {
-      html += '<div class="action-row">' + portUiLinksHtml(S.meta.ui_links, p.port, window.PortLightI18n?.locale() || 'en') + '</div>';
+      const linkHtml = portUiLinksHtml(S.meta.ui_links, p.port, locale);
+      if (linkHtml) html += '<div class="action-row">' + linkHtml + '</div>';
     }
-    if (!p._pending && !p._unavailable && p.status !== 'unknown' && !p._missing) html += '<section id="detail-history" hidden></section>';
+    const prevHistoryEl = detailContent.querySelector('#detail-history');
+    const preserveHistory = !!(
+      prevHistoryEl &&
+      !prevHistoryEl.hidden &&
+      !prevHistoryEl.hasAttribute('hidden') &&
+      prevHistoryEl.innerHTML &&
+      prevHistoryEl.getAttribute('data-history-host') === String(activeHost) &&
+      prevHistoryEl.getAttribute('data-history-port') === String(p.port)
+    );
+    const prevHistoryHtml = preserveHistory ? prevHistoryEl.innerHTML : '';
+    if (!p._pending && !p._unavailable && p.status !== 'unknown' && !p._missing) {
+      html += '<section id="detail-history" data-history-host="' + escapeHtml(activeHost) +
+        '" data-history-port="' + portStr + '"' + (preserveHistory ? '' : ' hidden') + '></section>';
+    }
     if (shownDetail && shownDetail.port === p.port && shownDetail.hostId === activeHost) {
       shownDetail.otherHtml = otherHtml;
+      shownDetail.locale = locale;
     }
     detailContent.innerHTML = html;
     if (!p._pending && !p._unavailable && p.status !== 'unknown' && !p._missing) {
-      loadPortHistory(p.port, S.selectedHostId || 'local', detailContent.querySelector('#detail-history'));
+      const historyHost = detailContent.querySelector('#detail-history');
+      if (preserveHistory && historyHost) historyHost.innerHTML = prevHistoryHtml;
+      loadPortHistory(p.port, S.selectedHostId || 'local', historyHost);
     }
     const closeBtn = detailContent.querySelector('[data-close-detail]');
     if (closeBtn) closeBtn.addEventListener('click', function () { closeDetail(); });
@@ -547,8 +644,18 @@ export function configureDetail(actions) {
       : keep === 'copy' ? copyBtn
       : keep === 'label' ? labelInput
       : closeBtn;
+    const isOverlay = (() => {
+      try { return !!window.matchMedia('(max-width: 900px)').matches; }
+      catch (e) { return false; }
+    })();
+    const activeEl = document.activeElement;
+    const keepExternalFocus = !isOverlay && activeEl && (
+      (activeEl.classList && activeEl.classList.contains('port-cell')) ||
+      (activeEl.closest && activeEl.closest('.port-cell') === activeEl) ||
+      activeEl.id === 'search'
+    );
     if (keep && focusEl) focusEl.focus({ preventScroll: true });
-    else if (opening && closeBtn && !detailPanel.contains(document.activeElement)) {
+    else if (opening && closeBtn && !detailPanel.contains(activeEl) && !keepExternalFocus) {
       closeBtn.focus({ preventScroll: true });
     }
   }
@@ -737,7 +844,13 @@ export function configureDetail(actions) {
           || detailContent.querySelector('#detail-history') !== host
           || !body || typeof body !== 'object'
           || (body.port !== undefined && body.port !== port)
-          || !Array.isArray(body.events) || !body.events.length) return;
+          || !Array.isArray(body.events)) return;
+      if (!body.events.length) {
+        host.innerHTML = '';
+        host.hidden = true;
+        host.setAttribute('hidden', '');
+        return;
+      }
       const loc = window.PortLightI18n ? PortLightI18n.locale() : undefined;
       const items = body.events.slice(-5).filter(ev => ev && typeof ev === 'object').map(function (ev) {
         const ts = Number(ev.ts);
@@ -755,5 +868,6 @@ export function configureDetail(actions) {
       if (!items) return;
       host.innerHTML = '<h3 class="history-title">' + escapeHtml(t('history.title')) + '</h3>' + items;
       host.hidden = false;
+      host.removeAttribute('hidden');
     } catch (err) { /* history is best-effort */ }
   }

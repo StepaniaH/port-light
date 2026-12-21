@@ -270,6 +270,12 @@ test('discardPending probes server before discarding, recovers committed claims,
     assert.match(portsCall.url, /include_hidden=true/);
     assert.equal(portsCall.unlock, 'local-secret');
     assert.match(root.innerHTML, /24500/);
+    const suggestForm = root.querySelector('form[data-form="suggest"]');
+    assert.ok(suggestForm);
+    const children = suggestForm.childNodes;
+    const advancedIndex = children.findIndex(el => String(el.className || '').includes('manage-advanced'));
+    const actionsIndex = children.findIndex(el => String(el.className || '').includes('manage-form-actions'));
+    assert.ok(advancedIndex >= 0 && actionsIndex > advancedIndex, 'custom range precedes suggest submit in Tab order');
   } finally {
     globalThis.fetch = savedFetch;
     S.hiddenUnlock = savedUnlock;
@@ -277,4 +283,53 @@ test('discardPending probes server before discarding, recovers committed claims,
     window.confirm = savedConfirm;
     sessionStorage.removeItem('port-light-reservation-session');
   }
+});
+
+test('groupPorts falls back to container Compose labels when compose_configs is empty', () => {
+  const runningOnly = [
+    {
+      port: 8080,
+      status: 'used',
+      compose_configs: [],
+      containers: [{ name: 'stack-api-1', compose_project: 'stack', compose_service: 'api' }],
+    },
+    {
+      port: 8081,
+      status: 'used',
+      compose_configs: [],
+      containers: [{ name: 'stack-worker-1', compose_project: 'stack', compose_service: 'worker' }],
+    },
+    {
+      port: 9090,
+      status: 'used',
+      compose_configs: [],
+      containers: [{ name: 'standalone-nginx', compose_project: '', compose_service: '' }],
+    },
+    {
+      port: 9091,
+      status: 'used',
+      compose_configs: [],
+      containers: [{ name: 'project-only', compose_project: 'solo', compose_service: '' }],
+    },
+  ];
+  const byProject = groupPorts(runningOnly, 'project');
+  assert.deepEqual(
+    byProject.map(g => [g.label, g.rows.map(r => r.port)]),
+    [['stack', [8080, 8081]], ['', [9090]], ['solo', [9091]]],
+  );
+  const byService = groupPorts(runningOnly, 'service');
+  assert.deepEqual(
+    byService.map(g => [g.label, g.rows.map(r => r.port)]),
+    [['stack / api', [8080]], ['stack / worker', [8081]], ['', [9090, 9091]]],
+  );
+
+  // Container fallback merges into an unambiguous Compose-file project group in project mode.
+  const mixed = [
+    { port: 8000, status: 'configured', compose_configs: [{ project_name: 'stack', project_dir: 'apps/stack', service_name: 'web' }], containers: [] },
+    { port: 8001, status: 'used', compose_configs: [], containers: [{ name: 'stack-api-1', compose_project: 'stack', compose_service: 'api' }] },
+  ];
+  const merged = groupPorts(mixed, 'project');
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].label, 'stack');
+  assert.deepEqual(merged[0].rows.map(r => r.port), [8000, 8001]);
 });

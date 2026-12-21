@@ -37,7 +37,9 @@ function createApp(fetchOccupancy, options = {}) {
     grid: { setAttribute() {} },
     dataForHost: id => S.hostMaps[id]?.data || null,
     hostBoards: { querySelectorAll: () => [] }, modalOpen: () => false,
-    occupancyFingerprint: () => 'snapshot', render() {}, markRefreshed() {}, setSyncError() {},
+    occupancyFingerprint: options.occupancyFingerprint || (() => 'snapshot'),
+    render: options.render || (() => {}),
+    markRefreshed() {}, setSyncError() {},
     EventSource, window: { EventSource }, document, setInterval() {}, clearInterval() {},
   });
   return { S, app, listeners, streams, document };
@@ -202,4 +204,179 @@ test('single-host 304 polls also reuse cached scanner health', async () => {
 
   await app.tick({ manual: true });
   assert.equal(healthCount, 2);
+});
+
+test('waterfall multi-host sweep renders progressively as each host resolves and skips idle 304 renders', async () => {
+  const resolvers = {};
+  let renderCount = 0;
+  let versionCounter = 0;
+  let SRef;
+  const { S, app } = createApp(
+    id => new Promise(resolve => { resolvers[id] = resolve; }),
+    {
+      occupancyFingerprint: () => JSON.stringify(
+        ['local', 'peer1', 'peer2', 'peer3'].map(id => ({
+          id,
+          ver: SRef.hostMaps[id]?.data?._ver || 0,
+          err: SRef.hostMaps[id]?.error || '',
+        })),
+      ),
+      render() { renderCount += 1; },
+    },
+  );
+  SRef = S;
+
+  const sweep = app.tick();
+  await settle();
+  assert.equal(renderCount, 0, 'nothing rendered while all hosts are still pending');
+
+  // Local resolves fast -> renders immediately before slow peers settle.
+  resolvers.local({ ok: true, data: { _ver: ++versionCounter, ports: [], summary: { hidden_locked: false } } });
+  await settle();
+  await settle();
+  assert.equal(renderCount, 1, 'local rendered progressively in waterfall mode');
+
+  // Peer1 resolves next -> renders progressively again.
+  resolvers.peer1({ ok: true, data: { _ver: ++versionCounter, ports: [], summary: { hidden_locked: false } } });
+  await settle();
+  await settle();
+  assert.equal(renderCount, 2, 'peer1 rendered progressively before peer2/peer3 finish');
+
+  // Peer2 fails -> renders error progressively.
+  resolvers.peer2({ ok: false });
+  await settle();
+  await settle();
+  assert.equal(S.hostMaps.peer2.error, 'down');
+  assert.equal(renderCount, 3, 'peer2 error rendered progressively');
+
+  // Peer3 resolves last.
+  resolvers.peer3({ ok: true, data: { _ver: ++versionCounter, ports: [], summary: { hidden_locked: false } } });
+  await sweep;
+  assert.equal(renderCount, 4, 'final host rendered without duplicate post-sweep render');
+
+  // Idle 304 sweep where nothing changed triggers zero renders.
+  const idleSweep = app.tick();
+  await settle();
+  for (const id of ['local', 'peer1', 'peer2', 'peer3']) {
+    if (resolvers[id]) {
+      resolvers[id](id === 'peer2'
+        ? { ok: false }
+        : { ok: true, unchanged: true, data: S.hostMaps[id].data });
+    }
+  }
+  await settle();
+  if (resolvers.peer3) resolvers.peer3({ ok: true, unchanged: true, data: S.hostMaps.peer3.data });
+  await idleSweep;
+  assert.equal(renderCount, 4, 'idle 304 poll does not trigger unnecessary renders');
+});
+
+test('i18n.js eagerly kicks off initial locale load, memoizes boot calls, and allows switching back', async () => {
+  const i18nSrc = readFileSync(new URL('../i18n.js', import.meta.url), 'utf8');
+  const fetched = [];
+  const attrs = {};
+  const fakeWindow = {};
+  const ctx = {
+    window: fakeWindow,
+    navigator: { language: 'en-US', languages: ['en-US'] },
+    localStorage: { getItem: () => null },
+    NodeFilter: { SHOW_TEXT: 4 },
+    document: {
+      documentElement: {
+        lang: '',
+        setAttribute(k, v) { attrs[k] = v; },
+      },
+      body: {},
+      querySelectorAll: () => [],
+    },
+    fetch: async url => {
+      fetched.push(String(url));
+      const code = String(url).match(/locales\/([^.]+)\.json/)[1];
+      return {
+        ok: true,
+        json: async () => ({ greeting: code === 'fr' ? 'Bonjour' : 'Hello' }),
+      };
+    },
+  };
+  runInNewContext(i18nSrc, ctx);
+  assert.equal(fetched.length, 1, 'initial locale fetch starts eagerly on script execution');
+  assert.match(fetched[0], /\/locales\/en\.json\?v=\d+/);
+
+  const p1 = fakeWindow.PortLightI18n.load();
+  const p2 = fakeWindow.PortLightI18n.load('auto');
+  assert.equal(p1, p2, 'repeated default load() reuses memoized boot promise');
+  assert.equal(await p1, 'en');
+  assert.equal(fetched.length, 1, 'no duplicate fetch for initial locale');
+  assert.equal(fakeWindow.PortLightI18n.t('greeting'), 'Hello');
+
+  assert.equal(await fakeWindow.PortLightI18n.load('fr'), 'fr');
+  assert.equal(fakeWindow.PortLightI18n.t('greeting'), 'Bonjour');
+  assert.equal(fetched.length, 2);
+
+  // Switching back to en must not get stuck on the cleared boot promise.
+  assert.equal(await fakeWindow.PortLightI18n.load('en'), 'en');
+  assert.equal(fakeWindow.PortLightI18n.t('greeting'), 'Hello');
+  assert.equal(fetched.length, 2, 'en served from cache without refetch');
+});
+
+test('startApp fetches meta, settings, hosts, and initial i18n concurrently in deterministic order', async () => {
+  const bootStart = source.indexOf('  function startApp() {');
+  const bootEnd = source.lastIndexOf('})();');
+  assert.ok(bootStart > 0 && bootEnd > bootStart);
+  const bootSlice = source.slice(bootStart, bootEnd);
+  const order = [];
+  const started = [];
+  const pending = {};
+  const deferred = name => {
+    started.push(name);
+    return new Promise(resolve => { pending[name] = resolve; });
+  };
+  const S = {
+    sortMode: 'port-asc', rangeStart: 1, rangeEnd: 9999,
+    meta: {}, settings: { locale: 'auto' }, hostCatalog: {},
+    focusHostId: 'local', showHidden: false, hiddenUnlock: '', kindFilters: new Set(),
+  };
+  const PortLightI18n = {
+    load(pref) {
+      if (pref === undefined) return deferred('i18n-boot');
+      order.push('i18n:' + pref);
+      return Promise.resolve(pref);
+    },
+    applyDom() { order.push('applyDom'); },
+    setSampleCopies() { order.push('samples'); },
+  };
+  runInNewContext(bootSlice, {
+    S,
+    sortSelect: { value: '' },
+    rangeStartInput: { value: '' },
+    rangeEndInput: { value: '' },
+    enhanceSelects() {},
+    syncFilterUI() {},
+    applyAppearance() {},
+    fetchMeta: () => deferred('meta'),
+    fetchSettings: () => deferred('settings'),
+    fetchHosts: () => deferred('hosts'),
+    applyServerSettings(doc) { order.push('settings:' + doc.values.locale); S.settings.locale = doc.values.locale; },
+    hostById: () => ({ id: 'local' }),
+    renderUiLinks() {},
+    syncSupporterHeader() { order.push('supporter'); },
+    syncHiddenButton() {},
+    applyRoute() { order.push('route'); },
+    setupRefresh() { order.push('refresh'); },
+    syncHeaderHeight() {},
+    PortLightI18n,
+    window: { PortLightI18n },
+    document: {
+      documentElement: { setAttribute() {} },
+      getElementById: () => ({ textContent: '' }),
+    },
+  });
+  assert.deepEqual(started.sort(), ['hosts', 'i18n-boot', 'meta', 'settings'], 'all boot requests launch concurrently');
+  // Resolve out of order (hosts -> settings -> i18n -> meta) to verify deterministic application order.
+  pending.hosts({ local: { id: 'local' }, peers: [] });
+  pending.settings({ values: { locale: 'ja' } });
+  pending['i18n-boot']('en');
+  pending.meta({ version: '1.0.0', preview: { samples: {} } });
+  await settle();
+  await settle();
+  assert.deepEqual(order, ['samples', 'supporter', 'settings:ja', 'i18n:ja', 'applyDom', 'supporter', 'route', 'refresh']);
 });
