@@ -5,6 +5,9 @@ from __future__ import annotations
 import glob as _glob
 import os
 import re
+import stat
+import threading
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +39,158 @@ _AUTO_OVERRIDE_NAMES = frozenset({
     "compose.override.yml", "compose.override.yaml",
     "docker-compose.override.yml", "docker-compose.override.yaml",
 })
+
+_TREE_CACHE_LOCK = threading.Lock()
+_TREE_CACHE_MAX = 16
+
+
+@dataclass
+class _ScanManifest:
+    dirs: dict[str, tuple | None] = field(default_factory=dict)
+    paths: dict[str, tuple | None] = field(default_factory=dict)
+    globs: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    unusable: bool = False
+
+
+@dataclass(frozen=True)
+class _CachedComposeTree:
+    ports: tuple[ComposePort, ...]
+    files_scanned: int
+    dirs: tuple[tuple[str, tuple | None], ...]
+    paths: tuple[tuple[str, tuple | None], ...]
+    globs: tuple[tuple[str, tuple[str, ...]], ...]
+    env_sig: tuple[str, str]
+    max_ports: int
+
+
+_TREE_CACHE: dict[tuple, _CachedComposeTree] = {}
+_scan_manifest: ContextVar[_ScanManifest | None] = ContextVar("_scan_manifest", default=None)
+
+
+def clear_cache() -> None:
+    with _TREE_CACHE_LOCK:
+        _TREE_CACHE.clear()
+
+
+def _blocked_env_sig() -> tuple[str, str]:
+    return (
+        os.environ.get("PORT_LIGHT_DATA_DIR", "/data").strip() or "/data",
+        os.environ.get("COMPOSE_SCAN_DIR", "").strip(),
+    )
+
+
+def _stat_fields(st: os.stat_result) -> tuple:
+    return (
+        st.st_mode,
+        st.st_dev,
+        st.st_ino,
+        st.st_size,
+        st.st_mtime_ns,
+        st.st_ctime_ns,
+    )
+
+
+def _path_sig(path: str | os.PathLike[str]) -> tuple | None:
+    try:
+        lst = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    lfields = _stat_fields(lst)
+    real = os.path.realpath(path)
+    if stat.S_ISLNK(lst.st_mode):
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return ("broken_link", lfields, real)
+        return ("link", lfields, _stat_fields(st), real)
+    return ("entry", lfields, real)
+
+
+def _record_dir(path: str | os.PathLike[str]) -> None:
+    manifest = _scan_manifest.get()
+    if manifest is None or manifest.unusable:
+        return
+    key = os.path.abspath(os.fspath(path))
+    if key in manifest.dirs:
+        return
+    try:
+        manifest.dirs[key] = _path_sig(key)
+    except OSError:
+        manifest.unusable = True
+
+
+def _record_path(path: str | os.PathLike[str]) -> None:
+    manifest = _scan_manifest.get()
+    if manifest is None or manifest.unusable:
+        return
+    key = os.path.abspath(os.fspath(path))
+    if key in manifest.paths:
+        return
+    try:
+        manifest.paths[key] = _path_sig(key)
+    except OSError:
+        manifest.unusable = True
+
+
+def _record_glob(pattern: str, matches: tuple[str, ...]) -> None:
+    manifest = _scan_manifest.get()
+    if manifest is None or manifest.unusable:
+        return
+    manifest.globs[pattern] = matches
+
+
+def _lookup_tree_cache(key: tuple) -> _CachedComposeTree | None:
+    with _TREE_CACHE_LOCK:
+        entry = _TREE_CACHE.get(key)
+        if entry is not None:
+            _TREE_CACHE[key] = _TREE_CACHE.pop(key)
+        return entry
+
+
+def _store_tree_cache(key: tuple, entry: _CachedComposeTree) -> None:
+    with _TREE_CACHE_LOCK:
+        if key in _TREE_CACHE:
+            del _TREE_CACHE[key]
+        elif _TREE_CACHE_MAX > 0 and len(_TREE_CACHE) >= _TREE_CACHE_MAX:
+            oldest = next(iter(_TREE_CACHE), None)
+            if oldest is not None:
+                del _TREE_CACHE[oldest]
+        _TREE_CACHE[key] = entry
+
+
+def _evict_tree_cache(key: tuple, expected: _CachedComposeTree | None = None) -> None:
+    with _TREE_CACHE_LOCK:
+        current = _TREE_CACHE.get(key)
+        if current is None:
+            return
+        if expected is None or current is expected:
+            del _TREE_CACHE[key]
+
+
+def _tree_cache_entry_valid(
+    entry: _CachedComposeTree,
+    scan_dir: str,
+    scan_root: str,
+) -> bool:
+    if entry.max_ports != _MAX_SCAN_PORTS:
+        return False
+    if entry.env_sig != _blocked_env_sig():
+        return False
+    try:
+        if not os.path.isdir(scan_dir) or os.path.realpath(scan_dir) != scan_root:
+            return False
+        for dir_path, expected_sig in entry.dirs:
+            if _path_sig(dir_path) != expected_sig:
+                return False
+        for file_path, expected_sig in entry.paths:
+            if _path_sig(file_path) != expected_sig:
+                return False
+        for pattern, expected_matches in entry.globs:
+            if tuple(sorted(_glob.iglob(pattern))) != expected_matches:
+                return False
+    except OSError:
+        return False
+    return True
 
 
 class _ComposeFileLimit(ComposeWouldFail):
@@ -338,74 +493,116 @@ def _scan_compose_tree(
 
     depth = max_depth if max_depth is not None else _env_int("COMPOSE_SCAN_DEPTH", 4)
     files_cap = max_files if max_files is not None else _env_int("COMPOSE_SCAN_MAX_FILES", 400)
-
-    try:
-        files, truncated = _find_compose_files(
-            scan_dir, depth, files_cap, exclude_dirs=exclude_dirs or (),
-        )
-    except OSError:
-        degradations.report("compose", "scan root", "directory unreadable")
-        return ComposeScan(incomplete=True)
+    abs_scan_dir = os.path.abspath(scan_dir)
     scan_root = os.path.realpath(scan_dir)
-    file_budget = _FileBudget(limit=files_cap, seen={os.path.realpath(p) for p in files})
-    included_abs: set[str] = set()
-    included_real: set[str] = set()
-    limit_failed_abs: set[str] = set()
-    incomplete = False
-    cache: dict = {}
-    for filepath in files:
-        try:
-            inc_abs, inc_real = _included_paths(
-                filepath, cache=cache, scan_root=scan_root, file_budget=file_budget,
-            )
-            included_abs |= inc_abs
-            included_real |= inc_real
-        except _ComposeFileLimit as exc:
-            truncated = True
-            incomplete = True
-            limit_failed_abs.add(os.path.abspath(filepath))
-            degradations.report("compose", _degradation_scope(scan_dir, exc, filepath), "compose file limit reached")
-        except ComposeWouldFail as exc:
-            incomplete = True
-            degradations.report("compose", _degradation_scope(scan_dir, exc, filepath), "invalid compose file")
-    ports: list[ComposePort] = []
-    diagnostics: list[dict] = []
-    seen_walk: set[str] = set()
-    for filepath in files:
-        abs_path = os.path.abspath(filepath)
-        real = os.path.realpath(filepath)
-        if abs_path in seen_walk or abs_path in included_abs or abs_path in limit_failed_abs:
-            continue
-        if not os.path.islink(filepath) and real in included_real:
-            continue
-        seen_walk.add(abs_path)
-        try:
-            ports.extend(_parse_compose_file(
-                filepath, scan_dir, frozenset(), cache=cache,
-                scan_root=scan_root, file_budget=file_budget,
-            ))
-        except _ComposeFileLimit as exc:
-            truncated = True
-            incomplete = True
-            degradations.report("compose", _degradation_scope(scan_dir, exc, filepath), "compose file limit reached")
-        except ComposeWouldFail as exc:
-            incomplete = True
-            relative = _degradation_scope(scan_dir, exc, filepath)
-            if len(diagnostics) < 8:
-                diagnostics.append({"code": exc.code if isinstance(exc, ComposePortLimit) else "invalid_file",
-                                    "file": relative,
-                                    "range": exc.spec if isinstance(exc, ComposePortLimit) else "",
-                                    "limit": exc.limit if isinstance(exc, ComposePortLimit) else None})
-            degradations.report("compose", relative, "port expansion limit" if isinstance(exc, ComposePortLimit) else "invalid compose file")
-            if isinstance(exc, ComposePortLimit) and exc.code == "port_budget":
-                break
-    return ComposeScan(
-        ports=ports,
-        truncated=truncated or file_budget.truncated,
-        incomplete=incomplete,
-        files_scanned=len(seen_walk),
-        diagnostics=diagnostics,
+    cache_key = (
+        abs_scan_dir,
+        scan_root,
+        depth,
+        files_cap,
+        tuple(sorted(exclude_dirs or ())),
     )
+    cached = _lookup_tree_cache(cache_key)
+    if cached is not None:
+        if _tree_cache_entry_valid(cached, scan_dir, scan_root):
+            return ComposeScan(
+                ports=list(cached.ports),
+                truncated=False,
+                incomplete=False,
+                files_scanned=cached.files_scanned,
+                diagnostics=[],
+            )
+        _evict_tree_cache(cache_key, expected=cached)
+
+    manifest = _ScanManifest()
+    manifest_token = _scan_manifest.set(manifest)
+    try:
+        _record_dir(abs_scan_dir)
+        try:
+            files, truncated = _find_compose_files(
+                scan_dir, depth, files_cap, exclude_dirs=exclude_dirs or (),
+            )
+        except OSError:
+            degradations.report("compose", "scan root", "directory unreadable")
+            _evict_tree_cache(cache_key)
+            return ComposeScan(incomplete=True)
+        file_budget = _FileBudget(limit=files_cap, seen={os.path.realpath(p) for p in files})
+        included_abs: set[str] = set()
+        included_real: set[str] = set()
+        limit_failed_abs: set[str] = set()
+        incomplete = False
+        cache: dict = {}
+        for filepath in files:
+            try:
+                inc_abs, inc_real = _included_paths(
+                    filepath, cache=cache, scan_root=scan_root, file_budget=file_budget,
+                )
+                included_abs |= inc_abs
+                included_real |= inc_real
+            except _ComposeFileLimit as exc:
+                truncated = True
+                incomplete = True
+                limit_failed_abs.add(os.path.abspath(filepath))
+                degradations.report("compose", _degradation_scope(scan_dir, exc, filepath), "compose file limit reached")
+            except ComposeWouldFail as exc:
+                incomplete = True
+                degradations.report("compose", _degradation_scope(scan_dir, exc, filepath), "invalid compose file")
+        ports: list[ComposePort] = []
+        diagnostics: list[dict] = []
+        seen_walk: set[str] = set()
+        for filepath in files:
+            abs_path = os.path.abspath(filepath)
+            real = os.path.realpath(filepath)
+            if abs_path in seen_walk or abs_path in included_abs or abs_path in limit_failed_abs:
+                continue
+            if not os.path.islink(filepath) and real in included_real:
+                continue
+            seen_walk.add(abs_path)
+            try:
+                ports.extend(_parse_compose_file(
+                    filepath, scan_dir, frozenset(), cache=cache,
+                    scan_root=scan_root, file_budget=file_budget,
+                ))
+            except _ComposeFileLimit as exc:
+                truncated = True
+                incomplete = True
+                degradations.report("compose", _degradation_scope(scan_dir, exc, filepath), "compose file limit reached")
+            except ComposeWouldFail as exc:
+                incomplete = True
+                relative = _degradation_scope(scan_dir, exc, filepath)
+                if len(diagnostics) < 8:
+                    diagnostics.append({"code": exc.code if isinstance(exc, ComposePortLimit) else "invalid_file",
+                                        "file": relative,
+                                        "range": exc.spec if isinstance(exc, ComposePortLimit) else "",
+                                        "limit": exc.limit if isinstance(exc, ComposePortLimit) else None})
+                degradations.report("compose", relative, "port expansion limit" if isinstance(exc, ComposePortLimit) else "invalid compose file")
+                if isinstance(exc, ComposePortLimit) and exc.code == "port_budget":
+                    break
+        result = ComposeScan(
+            ports=ports,
+            truncated=truncated or file_budget.truncated,
+            incomplete=incomplete,
+            files_scanned=len(seen_walk),
+            diagnostics=diagnostics,
+        )
+        if not result.incomplete and not result.truncated and not result.diagnostics and not manifest.unusable:
+            _store_tree_cache(
+                cache_key,
+                _CachedComposeTree(
+                    ports=tuple(result.ports),
+                    files_scanned=result.files_scanned,
+                    dirs=tuple(manifest.dirs.items()),
+                    paths=tuple(manifest.paths.items()),
+                    globs=tuple(manifest.globs.items()),
+                    env_sig=_blocked_env_sig(),
+                    max_ports=_MAX_SCAN_PORTS,
+                ),
+            )
+        else:
+            _evict_tree_cache(cache_key)
+        return result
+    finally:
+        _scan_manifest.reset(manifest_token)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -449,17 +646,23 @@ def _find_compose_files(
         if depth > max_depth:
             dirs.clear()
             continue
+        _record_dir(root)
         dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not d.startswith("."))
         if depth == max_depth:
             dirs.clear()
         for name in sorted(files):
             if not _is_compose_filename(name):
                 continue
+            full_path = os.path.join(root, name)
             if _is_auto_override_name(name) and _auto_override_has_base(root, name):
+                if not is_blocked_path(full_path):
+                    _record_path(full_path)
                 continue
             if len(found) >= max_files:
                 return found, True
-            found.append(os.path.join(root, name))
+            if not is_blocked_path(full_path):
+                _record_path(full_path)
+            found.append(full_path)
     return found, False
 
 
@@ -473,7 +676,14 @@ def _auto_override_has_base(root: str, name: str) -> bool:
         stems = ("docker-compose.yml", "docker-compose.yaml")
     else:
         stems = ("compose.yml", "compose.yaml")
-    return any(os.path.isfile(os.path.join(root, s)) for s in stems)
+    found = False
+    for stem in stems:
+        cand = os.path.join(root, stem)
+        if not is_blocked_path(cand):
+            _record_path(cand)
+        if not found and os.path.isfile(cand):
+            found = True
+    return found
 
 
 def _sibling_override_path(filepath: str) -> str | None:
@@ -487,6 +697,8 @@ def _sibling_override_path(filepath: str) -> str | None:
         return None
     for cand in candidates:
         path = os.path.join(parent, cand)
+        if not is_blocked_path(path):
+            _record_path(path)
         if os.path.lexists(path) and not os.path.isdir(path):
             return path
     return None
@@ -543,6 +755,8 @@ def _compose_doc_uncached(
     *,
     scan_root: str | None = None,
 ) -> tuple[dict, dict[str, str], Path]:
+    if not is_blocked_path(filepath):
+        _record_path(filepath)
     raw = _read_text(Path(filepath), allowed_root=None if apply_override else scan_root)
     if raw is None:
         raise ComposeWouldFail(str(filepath))
@@ -579,6 +793,8 @@ def _compose_doc_uncached(
     if apply_override:
         ov_path = _sibling_override_path(filepath)
         if ov_path:
+            if not is_blocked_path(ov_path):
+                _record_path(ov_path)
             ov_raw = _read_text(Path(ov_path))
             if ov_raw is None:
                 raise ComposeWouldFail(str(filepath))
@@ -897,6 +1113,7 @@ def _include_specs(
                     raise ComposeWouldFail(scope) from None
                 if not _confined_within(proj_dir, scan_root) or is_blocked_path(proj_dir):
                     raise ComposeWouldFail(scope)
+                _record_path(proj_dir)
                 if proj_dir.is_dir():
                     extra = {
                         **_load_env_file(proj_dir, owner_file=scope, scan_root=scan_root),
@@ -918,12 +1135,15 @@ def _include_specs(
                     prefix = _glob_prefix(pattern)
                     if scan_root is not None and (not prefix or not _confined_within(prefix, scan_root)):
                         raise ComposeWouldFail(scope)
+                    matched = tuple(sorted(_glob.iglob(pattern)))
+                    _record_glob(pattern, matched)
                     candidates: list[Path] = []
                     new_reals: set[str] = set()
-                    for match in _glob.iglob(pattern):
+                    for match in matched:
                         cand = Path(os.path.normpath(match))
                         if not _confined_within(cand, scan_root) or is_blocked_path(cand):
                             raise ComposeWouldFail(scope)
+                        _record_path(cand)
                         if not cand.is_file():
                             continue
                         if file_budget is not None:
@@ -944,6 +1164,7 @@ def _include_specs(
             for cand in candidates:
                 if not _confined_within(cand, scan_root) or is_blocked_path(cand):
                     raise ComposeWouldFail(scope)
+                _record_path(cand)
                 if cand.is_file():
                     if file_budget is not None and not file_budget.admit(cand):
                         raise _ComposeFileLimit(scope)
@@ -1005,6 +1226,7 @@ def _require_env_files(
             raise ComposeWouldFail(scope) from exc
         if not _confined_within(candidate, scan_root) or is_blocked_path(candidate):
             raise ComposeWouldFail(scope)
+        _record_path(candidate)
         if not os.path.lexists(candidate):
             if required:
                 raise ComposeWouldFail(scope)
@@ -1040,6 +1262,8 @@ def _read_env_file(
 ) -> dict[str, str]:
     if scan_root is not None and os.path.lexists(path) and not _confined_within(path, scan_root):
         raise ComposeWouldFail(owner_file or "env_file")
+    if not is_blocked_path(path):
+        _record_path(path)
     try:
         text = read_regular_text(path, max_bytes=MAX_ENV_BYTES, allowed_root=scan_root)
     except FileNotFoundError:
@@ -1103,7 +1327,10 @@ def _extends_ref(
         cand = Path(os.path.normpath(os.path.join(str(base), f)))
     except (TypeError, ValueError, OSError):
         raise ComposeWouldFail(str(filepath)) from None
-    if not _confined_within(cand, scan_root) or is_blocked_path(cand) or not cand.is_file():
+    if not _confined_within(cand, scan_root) or is_blocked_path(cand):
+        raise ComposeWouldFail(str(filepath))
+    _record_path(cand)
+    if not cand.is_file():
         raise ComposeWouldFail(str(filepath))
     return str(cand), svc
 

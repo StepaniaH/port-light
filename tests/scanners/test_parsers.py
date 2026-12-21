@@ -2741,3 +2741,724 @@ def test_scan_listening_ports_follows_source_priority_without_spurious_ss_degrad
         assert degradations.recent(20) == []
     finally:
         degradations.reset()
+
+
+def test_attach_host_netns_sockets_traverses_descendant_pids_once(tmp_path, monkeypatch):
+    from backend import docker_scanner as ds, port_scanner as ps
+
+    def _add_proc(pid: int, children: list[int], inodes: list[int]) -> None:
+        task_dir = tmp_path / str(pid) / "task" / str(pid)
+        fd_dir = tmp_path / str(pid) / "fd"
+        task_dir.mkdir(parents=True)
+        fd_dir.mkdir(parents=True)
+        (task_dir / "children").write_text(" ".join(str(c) for c in children), encoding="utf-8")
+        for idx, ino in enumerate(inodes, start=3):
+            os.symlink(f"socket:[{ino}]", fd_dir / str(idx))
+
+    _add_proc(100, [101, 102], [10])
+    _add_proc(101, [], [20, 30])
+    _add_proc(102, [], [40])
+    _add_proc(200, [201], [50])
+    _add_proc(201, [], [60])
+
+    real_desc = ps.descendant_pids
+    real_inodes = ps.socket_inodes_for_pid
+    desc_calls: list[int] = []
+
+    def counting_desc(pid: int, proc_root: str = "/host/proc", max_pids: int = 256) -> list[int]:
+        desc_calls.append(pid)
+        return real_desc(pid, proc_root=str(tmp_path), max_pids=max_pids)
+
+    def redirected_inodes(pid: int, proc_root: str = "/host/proc") -> set[int]:
+        return real_inodes(pid, proc_root=str(tmp_path))
+
+    monkeypatch.setattr(ps, "descendant_pids", counting_desc)
+    monkeypatch.setattr(ds, "descendant_pids", counting_desc)
+    monkeypatch.setattr(ps, "socket_inodes_for_pid", redirected_inodes)
+    monkeypatch.setattr(ds, "socket_inodes_for_pid", redirected_inodes, raising=False)
+
+    host_running = ContainerInfo(
+        name="hostapp", status="running", image="app",
+        network_mode="host", pid=100, container_id="host111111111111",
+    )
+    host_stopped = ContainerInfo(
+        name="hoststopped", status="exited", image="app",
+        network_mode="host", pid=None, container_id="host222222222222",
+    )
+    joiner = ContainerInfo(
+        name="sidecar", status="running", image="sidecar",
+        network_mode="container:hostapp", pid=200, container_id="join333333333333",
+    )
+
+    _attach_host_netns_sockets([host_running, host_stopped, joiner])
+
+    assert desc_calls == [100, 200]
+    assert host_running.pids == {100, 101, 102}
+    assert host_running.socket_inodes == {10, 20, 30, 40}
+    assert host_stopped.pids == set()
+    assert host_stopped.socket_inodes == set()
+    assert joiner.pids == {200, 201}
+    assert joiner.socket_inodes == {50, 60}
+
+
+def _make_docker_fixtures():
+    def _summary(
+        cid: str,
+        name: str,
+        *,
+        state: str = "running",
+        status_text: str = "Up 2 minutes",
+        created: int = 1700000000,
+        ports: list[dict] | None = None,
+        network_mode: str = "bridge",
+        networks: dict | None = None,
+        labels: dict | None = None,
+    ) -> dict:
+        return {
+            "Id": cid,
+            "Names": [f"/{name.lstrip('/')}"],
+            "State": state,
+            "Status": status_text,
+            "Created": created,
+            "Ports": [] if ports is None else ports,
+            "HostConfig": {"NetworkMode": network_mode},
+            "NetworkSettings": {"Networks": {} if networks is None else networks},
+            "Labels": {} if labels is None else labels,
+        }
+
+    def _attrs(
+        cid: str,
+        name: str,
+        *,
+        status: str = "running",
+        pid: int = 0,
+        image: str = "nginx:alpine",
+        network_mode: str = "bridge",
+        port_bindings: dict | None = None,
+        net_ports: dict | None = None,
+        networks: dict | None = None,
+        exposed: dict | None = None,
+        labels: dict | None = None,
+        env: list[str] | None = None,
+    ) -> dict:
+        return {
+            "Id": cid,
+            "Name": f"/{name.lstrip('/')}",
+            "State": {"Status": status, "Pid": pid},
+            "Config": {
+                "Image": image,
+                "Labels": {} if labels is None else labels,
+                "ExposedPorts": {} if exposed is None else exposed,
+                "Env": [] if env is None else env,
+            },
+            "HostConfig": {
+                "NetworkMode": network_mode,
+                "PortBindings": {} if port_bindings is None else port_bindings,
+            },
+            "NetworkSettings": {
+                "Ports": {} if net_ports is None else net_ports,
+                "Networks": {} if networks is None else networks,
+            },
+        }
+
+    return _summary, _attrs
+
+
+def test_scan_containers_caches_unchanged_bridge_and_stopped_containers(monkeypatch):
+    from docker.models.containers import ContainerCollection
+    from backend import docker_scanner as ds
+
+    make_summary, make_attrs = _make_docker_fixtures()
+    cid_run = "run111111111111222222222222"
+    cid_stop = "stp111111111111222222222222"
+
+    summaries_state = [
+        make_summary(
+            cid_run, "web", state="running", status_text="Up 2 minutes",
+            ports=[
+                {"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"},
+                {"PrivatePort": 443, "Type": "tcp"},
+            ],
+            labels={"traefik.http.routers.web.rule": "Host(`web.home.arpa`)"},
+        ),
+        make_summary(
+            cid_stop, "worker", state="exited", status_text="Exited (0) 5 minutes ago",
+            ports=[],
+        ),
+    ]
+    attrs_by_id = {
+        cid_run: make_attrs(
+            cid_run, "web", status="running", pid=4100,
+            port_bindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]},
+            labels={"traefik.http.routers.web.rule": "Host(`web.home.arpa`)"},
+        ),
+        cid_stop: make_attrs(
+            cid_stop, "worker", status="exited", pid=0,
+            port_bindings={"9000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9000"}]},
+        ),
+    }
+
+    class FakeLowLevelApi:
+        def __init__(self):
+            self.list_calls = 0
+            self.inspect_calls: list[str] = []
+
+        def containers(self, **_kwargs):
+            self.list_calls += 1
+            return list(summaries_state)
+
+        def inspect_container(self, cid):
+            self.inspect_calls.append(cid)
+            return attrs_by_id[cid]
+
+    class FakeClient:
+        def __init__(self):
+            self.api = FakeLowLevelApi()
+            self.containers = ContainerCollection(client=self)
+
+    client = FakeClient()
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {}, raising=False)
+    monkeypatch.setattr(ds, "_LAST_PUBLISH", {})
+    monkeypatch.setattr(ds, "_docker_client", lambda: client)
+
+    first = ds.scan_containers()
+    assert client.api.list_calls == 1
+    assert client.api.inspect_calls == [cid_run, cid_stop]
+    assert [(c.name, c.status) for c in first] == [("web", "running"), ("worker", "exited")]
+    assert first[0].urls == ["https://web.home.arpa"]
+
+    # Relative human-readable Status ticking forward must NOT invalidate the cache.
+    summaries_state[0] = {**summaries_state[0], "Status": "Up 3 minutes"}
+    summaries_state[1] = {**summaries_state[1], "Status": "Exited (0) 6 minutes ago"}
+
+    second = ds.scan_containers()
+    assert client.api.list_calls == 2
+    assert client.api.inspect_calls == [cid_run, cid_stop]
+    assert second == first
+
+
+def test_scan_containers_cache_invalidates_on_state_port_rename_macvlan_and_recreate(monkeypatch):
+    from types import SimpleNamespace
+    from docker.models.containers import ContainerCollection
+    from backend import docker_scanner as ds
+
+    make_summary, make_attrs = _make_docker_fixtures()
+    cid = "app111111111111222222222222"
+    current_summary = make_summary(
+        cid, "web", state="running",
+        ports=[{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 32768, "Type": "tcp"}],
+        networks={"lan": {"NetworkID": "net-lan", "IPAddress": "192.168.1.50", "GlobalIPv6Address": ""}},
+    )
+    current_attrs = make_attrs(
+        cid, "web", status="running", pid=500,
+        port_bindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": ""}]},
+        net_ports={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "32768"}]},
+        networks={"lan": {"NetworkID": "net-lan", "IPAddress": "192.168.1.50", "GlobalIPv6Address": ""}},
+        exposed={"80/tcp": {}},
+    )
+
+    class FakeLowLevelApi:
+        def __init__(self):
+            self.inspect_calls: list[str] = []
+
+        def containers(self, **_kwargs):
+            return [current_summary]
+
+        def inspect_container(self, target_cid):
+            self.inspect_calls.append(target_cid)
+            return current_attrs
+
+    class FakeNetworks:
+        def get(self, _net_id):
+            return SimpleNamespace(attrs={"Driver": "macvlan"})
+
+    class FakeClient:
+        def __init__(self):
+            self.api = FakeLowLevelApi()
+            self.containers = ContainerCollection(client=self)
+            self.networks = FakeNetworks()
+
+    client = FakeClient()
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {}, raising=False)
+    monkeypatch.setattr(ds, "_LAST_PUBLISH", {})
+    monkeypatch.setattr(ds, "_NET_DRIVER", {})
+    monkeypatch.setattr(ds, "_docker_client", lambda: client)
+
+    scan1 = ds.scan_containers()
+    assert len(client.api.inspect_calls) == 1
+    assert any(p.host_port == 32768 and p.source == "publish" for p in scan1[0].ports)
+    assert any(p.host_ip == "192.168.1.50" and p.source == "macvlan" for p in scan1[0].ports)
+
+    # 1. State transition running -> exited must re-inspect and recall ephemeral port.
+    current_summary = make_summary(
+        cid, "web", state="exited", ports=[],
+        networks={"lan": {"NetworkID": "net-lan", "IPAddress": "", "GlobalIPv6Address": ""}},
+    )
+    current_attrs = make_attrs(
+        cid, "web", status="exited", pid=0,
+        port_bindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": ""}]},
+        net_ports={},
+        networks={"lan": {"NetworkID": "net-lan", "IPAddress": "", "GlobalIPv6Address": ""}},
+        exposed={"80/tcp": {}},
+    )
+    scan2 = ds.scan_containers()
+    assert len(client.api.inspect_calls) == 2
+    assert scan2[0].status == "exited"
+    assert any(p.host_port == 32768 for p in scan2[0].ports)
+
+    # 2. Exited -> running with new ephemeral PublicPort must re-inspect.
+    current_summary = make_summary(
+        cid, "web", state="running",
+        ports=[{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 32769, "Type": "tcp"}],
+        networks={"lan": {"NetworkID": "net-lan", "IPAddress": "192.168.1.50", "GlobalIPv6Address": ""}},
+    )
+    current_attrs = make_attrs(
+        cid, "web", status="running", pid=501,
+        port_bindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": ""}]},
+        net_ports={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "32769"}]},
+        networks={"lan": {"NetworkID": "net-lan", "IPAddress": "192.168.1.50", "GlobalIPv6Address": ""}},
+        exposed={"80/tcp": {}},
+    )
+    scan3 = ds.scan_containers()
+    assert len(client.api.inspect_calls) == 3
+    assert any(p.host_port == 32769 for p in scan3[0].ports)
+
+    # 3. docker rename (Names change) must re-inspect.
+    current_summary = {**current_summary, "Names": ["/web-renamed"]}
+    current_attrs = {**current_attrs, "Name": "/web-renamed"}
+    scan4 = ds.scan_containers()
+    assert len(client.api.inspect_calls) == 4
+    assert scan4[0].name == "web-renamed"
+
+    # 4. macvlan IP change must re-inspect.
+    current_summary = {
+        **current_summary,
+        "NetworkSettings": {"Networks": {"lan": {
+            "NetworkID": "net-lan", "IPAddress": "192.168.1.51", "GlobalIPv6Address": "",
+        }}},
+    }
+    current_attrs = {
+        **current_attrs,
+        "NetworkSettings": {
+            "Ports": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "32769"}]},
+            "Networks": {"lan": {
+                "NetworkID": "net-lan", "IPAddress": "192.168.1.51", "GlobalIPv6Address": "",
+            }},
+        },
+    }
+    scan5 = ds.scan_containers()
+    assert len(client.api.inspect_calls) == 5
+    assert any(p.host_ip == "192.168.1.51" and p.source == "macvlan" for p in scan5[0].ports)
+
+    # 5. Container recreate (Created timestamp change, and new Id) must re-inspect.
+    current_summary = {**current_summary, "Created": 1700000999}
+    current_attrs = {**current_attrs, "Config": {**current_attrs["Config"], "Image": "nginx:1.27"}}
+    scan6 = ds.scan_containers()
+    assert len(client.api.inspect_calls) == 6
+    assert scan6[0].image == "nginx:1.27"
+
+    cid2 = "app222222222222333333333333"
+    current_summary = {**current_summary, "Id": cid2}
+    current_attrs = {**current_attrs, "Id": cid2, "Config": {**current_attrs["Config"], "Image": "nginx:1.28"}}
+    scan7 = ds.scan_containers()
+    assert len(client.api.inspect_calls) == 7
+    assert scan7[0].container_id == cid2
+    assert scan7[0].image == "nginx:1.28"
+
+
+def test_scan_containers_always_reinspects_active_host_and_container_joiner_targets(monkeypatch):
+    from docker.models.containers import ContainerCollection
+    from backend import docker_scanner as ds
+
+    make_summary, make_attrs = _make_docker_fixtures()
+    host_id = "host111111111111000000000000"
+    vpn_id = "vpn1234567890abcdef1234567890"
+    join_by_name_id = "join111111111111000000000000"
+    join_by_prefix_id = "join222222222222000000000000"
+    bridge_id = "brg111111111111000000000000"
+
+    summaries = [
+        make_summary(host_id, "hostsvc", state="running", ports=[], network_mode="host"),
+        make_summary(vpn_id, "vpn", state="running", ports=[], network_mode="bridge"),
+        make_summary(join_by_name_id, "app-a", state="running", ports=[], network_mode="container:vpn"),
+        make_summary(
+            join_by_prefix_id, "app-b", state="running", ports=[],
+            network_mode=f"container:{vpn_id[:12]}",
+        ),
+        make_summary(
+            bridge_id, "steady", state="running",
+            ports=[{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"}],
+            network_mode="bridge",
+        ),
+    ]
+    pids = {
+        host_id: 1001,
+        vpn_id: 2001,
+        join_by_name_id: 3001,
+        join_by_prefix_id: 4001,
+        bridge_id: 5001,
+    }
+
+    def _attrs_for(cid: str) -> dict:
+        row = next(r for r in summaries if r["Id"] == cid)
+        mode = row["HostConfig"]["NetworkMode"]
+        return make_attrs(cid, row["Names"][0], status="running", pid=pids[cid], network_mode=mode)
+
+    class FakeLowLevelApi:
+        def __init__(self):
+            self.inspect_calls: list[str] = []
+
+        def containers(self, **_kwargs):
+            return list(summaries)
+
+        def inspect_container(self, cid):
+            self.inspect_calls.append(cid)
+            return _attrs_for(cid)
+
+    class FakeClient:
+        def __init__(self):
+            self.api = FakeLowLevelApi()
+            self.containers = ContainerCollection(client=self)
+
+    client = FakeClient()
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {}, raising=False)
+    monkeypatch.setattr(ds, "_docker_client", lambda: client)
+    monkeypatch.setattr(ds, "_attach_host_netns_sockets", lambda *_a, **_kw: None)
+
+    first = {c.name: c for c in ds.scan_containers()}
+    assert first["hostsvc"].pid == 1001
+    assert first["vpn"].pid == 2001
+    assert first["app-a"].pid == 3001
+    assert first["app-b"].pid == 4001
+    assert first["steady"].pid == 5001
+
+    client.api.inspect_calls.clear()
+    # Simulate sub-second crash-loop restart changing PIDs while summary stays running / Ports=[].
+    pids[host_id] = 1002
+    pids[vpn_id] = 2002
+    pids[join_by_name_id] = 3002
+    pids[join_by_prefix_id] = 4002
+
+    second = {c.name: c for c in ds.scan_containers()}
+    assert set(client.api.inspect_calls) == {host_id, vpn_id, join_by_name_id, join_by_prefix_id}
+    assert bridge_id not in client.api.inspect_calls
+    assert second["hostsvc"].pid == 1002
+    assert second["vpn"].pid == 2002
+    assert second["app-a"].pid == 3002
+    assert second["app-b"].pid == 4002
+
+
+def test_scan_containers_not_found_evicts_and_api_error_clears_cache(monkeypatch):
+    from types import SimpleNamespace
+    import docker.errors
+    from docker.models.containers import ContainerCollection
+    from backend import degradations, docker_scanner as ds
+
+    make_summary, make_attrs = _make_docker_fixtures()
+    cid_a = "aaa111111111111000000000000"
+    cid_b = "bbb111111111111000000000000"
+    mode = {"step": "seed"}
+
+    class FakeLowLevelApi:
+        def containers(self, **_kwargs):
+            if mode["step"] == "seed":
+                return [
+                    make_summary(cid_a, "alpha", state="running"),
+                    make_summary(cid_b, "beta", state="running"),
+                ]
+            if mode["step"] == "vanish":
+                return [
+                    make_summary(cid_a, "alpha", state="exited"),
+                    make_summary(cid_b, "beta", state="running"),
+                ]
+            return [make_summary(cid_b, "beta", state="exited")]
+
+        def inspect_container(self, cid):
+            if mode["step"] == "vanish" and cid == cid_a:
+                raise docker.errors.NotFound("No such container")
+            if mode["step"] == "error":
+                resp = SimpleNamespace(status_code=500, reason="Server Error")
+                raise docker.errors.APIError("daemon error", response=resp)
+            name = "alpha" if cid == cid_a else "beta"
+            return make_attrs(cid, name, status="running")
+
+    class FakeClient:
+        def __init__(self):
+            self.api = FakeLowLevelApi()
+            self.containers = ContainerCollection(client=self)
+
+    client = FakeClient()
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {}, raising=False)
+    monkeypatch.setattr(ds, "_docker_client", lambda: client)
+
+    degradations.reset()
+    try:
+        seeded = ds.scan_containers()
+        assert [c.name for c in seeded] == ["alpha", "beta"]
+        assert set(ds._INSPECT_CACHE) == {cid_a, cid_b}
+
+        mode["step"] = "vanish"
+        after_vanish = ds.scan_containers()
+        assert [c.name for c in after_vanish] == ["beta"]
+        assert cid_a not in ds._INSPECT_CACHE
+        assert cid_b in ds._INSPECT_CACHE
+
+        mode["step"] = "error"
+        with pytest.raises(ds.ScanUnavailable):
+            ds.scan_containers()
+        assert ds._INSPECT_CACHE == {}
+        assert any(d["source"] == "docker" for d in degradations.recent())
+    finally:
+        degradations.reset()
+
+
+def test_scan_containers_404_api_error_lru_cap_and_collection_fallback(monkeypatch):
+    from types import SimpleNamespace
+    import docker.errors
+    from docker.models.containers import ContainerCollection
+    from backend import docker_scanner as ds
+
+    make_summary, make_attrs = _make_docker_fixtures()
+    c1 = "lru111111111111000000000000"
+    c2 = "lru222222222222000000000000"
+    c3 = "lru333333333333000000000000"
+    gone = "gone44444444444000000000000"
+
+    class FakeLowLevelApi:
+        def containers(self, **_kwargs):
+            return [
+                make_summary(c1, "one"),
+                make_summary(c2, "two"),
+                make_summary(c3, "three"),
+                make_summary(gone, "vanished"),
+            ]
+
+        def inspect_container(self, cid):
+            if cid == gone:
+                resp = SimpleNamespace(status_code=404, reason="Not Found")
+                raise docker.errors.APIError("missing", response=resp)
+            return make_attrs(cid, cid[:4])
+
+    class FakeClient:
+        def __init__(self):
+            self.api = FakeLowLevelApi()
+            self.containers = ContainerCollection(client=self)
+
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {})
+    monkeypatch.setattr(ds, "_INSPECT_CACHE_MAX", 2)
+    monkeypatch.setattr(ds, "_docker_client", lambda: FakeClient())
+
+    found = ds.scan_containers()
+    assert len(found) == 3
+    assert list(ds._INSPECT_CACHE) == [c2, c3]
+
+    # Custom test double without client.api falls back to client.containers.list().
+    stub_container = SimpleNamespace(
+        id="fallback111111111111",
+        name="legacy",
+        status="running",
+        labels={},
+        attrs=make_attrs("fallback111111111111", "legacy"),
+    )
+    fallback_client = SimpleNamespace(
+        containers=SimpleNamespace(list=lambda **_kw: [stub_container]),
+    )
+    monkeypatch.setattr(ds, "_docker_client", lambda: fallback_client)
+    fallback_found = ds.scan_containers()
+    assert [c.name for c in fallback_found] == ["legacy"]
+
+
+def test_scan_compose_tree_memoizes_clean_scan_and_skips_dirty_scans(tmp_path, monkeypatch):
+    from backend import compose_scanner as cs
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "db.yml").write_text("services:\n  db:\n    ports: ['5432:5432']\n", encoding="utf-8")
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / ".env").write_text("APP_PORT=8080\n", encoding="utf-8")
+    (app / "compose.yaml").write_text(
+        "include:\n  - ../shared/db.yml\n"
+        "services:\n  web:\n    ports: ['${APP_PORT}:80']\n",
+        encoding="utf-8",
+    )
+
+    parse_calls: list[str] = []
+    real_uncached = cs._compose_doc_uncached
+
+    def counting(filepath, *a, **kw):
+        parse_calls.append(os.path.basename(str(filepath)))
+        return real_uncached(filepath, *a, **kw)
+
+    monkeypatch.setattr(cs, "_compose_doc_uncached", counting)
+
+    scan1 = cs.scan_compose_tree(str(tmp_path))
+    assert scan1.incomplete is False
+    assert scan1.truncated is False
+    assert {p.port for p in scan1.ports} == {5432, 8080}
+    assert len(parse_calls) == 2
+
+    parse_calls.clear()
+    scan2 = cs.scan_compose_tree(str(tmp_path))
+    assert parse_calls == []
+    assert scan2 == scan1
+    assert scan2 is not scan1
+    assert scan2.ports is not scan1.ports
+
+    # Incomplete scans must never be cached.
+    bad = tmp_path / "broken"
+    bad.mkdir()
+    (bad / "compose.yaml").write_text("services:\n  web:\n  - [invalid\n", encoding="utf-8")
+    parse_calls.clear()
+    bad1 = cs.scan_compose_tree(str(tmp_path))
+    assert bad1.incomplete is True
+    assert parse_calls
+
+    parse_calls.clear()
+    bad2 = cs.scan_compose_tree(str(tmp_path))
+    assert bad2.incomplete is True
+    assert parse_calls
+
+    # Truncated scans must never be cached either.
+    (bad / "compose.yaml").unlink()
+    parse_calls.clear()
+    trunc1 = cs.scan_compose_tree(str(tmp_path), max_files=1)
+    assert trunc1.truncated is True
+    assert parse_calls
+
+    parse_calls.clear()
+    trunc2 = cs.scan_compose_tree(str(tmp_path), max_files=1)
+    assert trunc2.truncated is True
+    assert parse_calls
+
+
+def test_scan_compose_tree_cache_invalidates_on_all_filesystem_changes(tmp_path, monkeypatch):
+    from backend import compose_scanner as cs
+
+    monkeypatch.setattr(cs, "_TREE_CACHE", {})
+
+    def _rewrite(path, text: str) -> None:
+        prev = os.stat(path) if path.exists() else None
+        path.write_text(text, encoding="utf-8")
+        if prev is not None:
+            bumped = max(os.stat(path).st_mtime_ns, prev.st_mtime_ns + 1_000_000_000)
+            os.utime(path, ns=(bumped, bumped))
+
+    deep = tmp_path / "deep" / "extra"
+    deep.mkdir(parents=True)
+    (deep / "g1.yml").write_text("services:\n  g1:\n    ports: ['9101:80']\n", encoding="utf-8")
+
+    common = tmp_path / "common.yml"
+    common.write_text("services:\n  base:\n    ports: ['9201:80']\n", encoding="utf-8")
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    inc_file = shared / "inc.yml"
+    inc_file.write_text("services:\n  inc:\n    ports: ['9301:80']\n", encoding="utf-8")
+
+    sym_target = tmp_path / "sym-target.yml"
+    sym_target.write_text("services:\n  sym:\n    ports: ['9601:80']\n", encoding="utf-8")
+    sym_stack = tmp_path / "symstack"
+    sym_stack.mkdir()
+    os.symlink(sym_target, sym_stack / "compose.yaml")
+
+    app = tmp_path / "app"
+    app.mkdir()
+    compose_path = app / "compose.yaml"
+    compose_path.write_text(
+        "env_file:\n  - path: opt.env\n    required: false\n"
+        "include:\n  - ../shared/inc.yml\n  - ../deep/extra/*.yml\n"
+        "services:\n"
+        "  web:\n"
+        "    extends:\n"
+        "      file: ../common.yml\n"
+        "      service: base\n"
+        "    ports:\n"
+        "      - '${WEB_PORT:-8080}:80'\n"
+        "      - '${OPT_PORT:-8089}:81'\n",
+        encoding="utf-8",
+    )
+
+    parse_calls: list[str] = []
+    real_uncached = cs._compose_doc_uncached
+
+    def counting(filepath, *a, **kw):
+        parse_calls.append(os.path.basename(str(filepath)))
+        return real_uncached(filepath, *a, **kw)
+
+    monkeypatch.setattr(cs, "_compose_doc_uncached", counting)
+
+    def _ports(**kw) -> set[int]:
+        scan = cs.scan_compose_tree(str(tmp_path), exclude_dirs=("deep",), **kw)
+        assert scan.incomplete is False
+        return {p.port for p in scan.ports}
+
+    # Seed cache, then verify an immediate repeat hits the cache with 0 parses.
+    assert _ports() == {8080, 8089, 9101, 9201, 9301, 9601}
+    assert parse_calls
+    parse_calls.clear()
+    assert _ports() == {8080, 8089, 9101, 9201, 9301, 9601}
+    assert parse_calls == []
+
+    # 1. Edit compose.yaml port.
+    _rewrite(compose_path, compose_path.read_text(encoding="utf-8").replace("8080", "8081"))
+    assert _ports() == {8081, 8089, 9101, 9201, 9301, 9601}
+
+    # 2. Create previously absent .env and edit existing .env.
+    env_path = app / ".env"
+    env_path.write_text("WEB_PORT=8085\n", encoding="utf-8")
+    assert _ports() == {8085, 8089, 9101, 9201, 9301, 9601}
+    _rewrite(env_path, "WEB_PORT=8086\n")
+    assert _ports() == {8086, 8089, 9101, 9201, 9301, 9601}
+
+    # 2b. Create previously absent optional env_file.
+    (app / "opt.env").write_text("OPT_PORT=8090\n", encoding="utf-8")
+    assert _ports() == {8086, 8090, 9101, 9201, 9301, 9601}
+
+    # 3. Create and delete compose.override.yaml.
+    override_path = app / "compose.override.yaml"
+    override_path.write_text("services:\n  ov:\n    ports: ['9401:80']\n", encoding="utf-8")
+    assert 9401 in _ports()
+    override_path.unlink()
+    assert 9401 not in _ports()
+
+    # 4. Add a new stack subdirectory and delete its compose file.
+    stack2 = tmp_path / "stack2"
+    stack2.mkdir()
+    stack2_file = stack2 / "compose.yaml"
+    stack2_file.write_text("services:\n  s2:\n    ports: ['9501:80']\n", encoding="utf-8")
+    assert 9501 in _ports()
+    stack2_file.unlink()
+    assert 9501 not in _ports()
+
+    # 5. Edit included YAML, extends YAML, symlink target, and add file matching include glob.
+    _rewrite(inc_file, "services:\n  inc:\n    ports: ['9302:80']\n")
+    assert 9302 in _ports() and 9301 not in _ports()
+
+    _rewrite(common, "services:\n  base:\n    ports: ['9202:80']\n")
+    assert 9202 in _ports() and 9201 not in _ports()
+
+    _rewrite(sym_target, "services:\n  sym:\n    ports: ['9602:80']\n")
+    assert 9602 in _ports() and 9601 not in _ports()
+
+    (deep / "g2.yml").write_text("services:\n  g2:\n    ports: ['9102:80']\n", encoding="utf-8")
+    assert {9101, 9102} <= _ports()
+
+    # 6. Atomic os.replace with backdated mtime matching previous mtime (and same byte size).
+    before_stat = os.stat(inc_file)
+    tmp_inc = shared / ".inc.yml.tmp"
+    tmp_inc.write_text("services:\n  inc:\n    ports: ['9303:80']\n", encoding="utf-8")
+    os.utime(tmp_inc, ns=(before_stat.st_atime_ns, before_stat.st_mtime_ns))
+    os.replace(tmp_inc, inc_file)
+    assert 9303 in _ports() and 9302 not in _ports()
+
+    # 7. chmod making a compose file unreadable must invalidate and mark incomplete.
+    if os.geteuid() != 0:
+        try:
+            os.chmod(compose_path, 0)
+            unreadable = cs.scan_compose_tree(str(tmp_path), exclude_dirs=("deep",))
+            assert unreadable.incomplete is True
+            assert 8086 not in {p.port for p in unreadable.ports}
+        finally:
+            os.chmod(compose_path, 0o644)
+        assert 8086 in _ports()

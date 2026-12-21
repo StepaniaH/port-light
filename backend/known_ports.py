@@ -101,6 +101,7 @@ KNOWN_PORTS: dict[int, dict] = {
     7000: {"name": "Web App",      "description": "Common web app port",                             "category": "web",       "is_access_port": True},
     8000: {"name": "HTTP Alt",     "description": "Alternate HTTP (Django / Paperless / many apps)", "category": "web",       "is_access_port": True},
     8006: {"name": "Proxmox",      "description": "Proxmox VE web UI",                               "category": "infra",     "is_access_port": True},
+    8007: {"name": "Proxmox PBS",  "description": "Proxmox Backup Server web UI",                    "category": "infra",     "is_access_port": True},
     8080: {"name": "HTTP Alt",     "description": "Alternate HTTP / reverse proxy / qBittorrent",    "category": "web",       "is_access_port": True},
     8443: {"name": "HTTPS Alt",    "description": "Alternate HTTPS / UniFi controller",              "category": "web",       "is_access_port": True},
     8843: {"name": "UniFi HTTPS",  "description": "UniFi guest portal HTTPS",                        "category": "infra",     "is_access_port": True},
@@ -109,13 +110,16 @@ KNOWN_PORTS: dict[int, dict] = {
     9001: {"name": "Web App",      "description": "Common admin / app port",                         "category": "web",       "is_access_port": True},
 
     # ── Self-hosted / Homelab (standard ports only) ───────────
+    1411:   {"name": "Pocket ID",     "description": "Pocket ID passkey / OIDC provider",             "category": "selfhosted","is_access_port": True},
     1900:   {"name": "DLNA",         "description": "UPnP / DLNA media discovery",                   "category": "selfhosted","is_access_port": False},
     1935:   {"name": "RTMP",         "description": "RTMP ingest (OBS / media servers)",             "category": "selfhosted","is_access_port": False},
     1984:   {"name": "Changedetection","description": "changedetection.io",                           "category": "selfhosted","is_access_port": True},
+    3012:   {"name": "Vaultwarden WS","description": "Vaultwarden WebSocket notifications",           "category": "selfhosted","is_access_port": False},
     4533:   {"name": "Navidrome",    "description": "Navidrome music server (default)",              "category": "selfhosted","is_access_port": True},
     7878:   {"name": "Radarr",       "description": "Radarr movie manager",                         "category": "selfhosted","is_access_port": True},
     8081:   {"name": "AdGuard",      "description": "AdGuard Home web UI",                           "category": "selfhosted","is_access_port": True},
     8083:   {"name": "Calibre-Web",  "description": "Calibre-Web",                                   "category": "selfhosted","is_access_port": True},
+    8090:   {"name": "Beszel",       "description": "Beszel server monitoring hub",                  "category": "selfhosted","is_access_port": True},
     8091:   {"name": "Z-Wave JS UI", "description": "Z-Wave JS UI",                                  "category": "selfhosted","is_access_port": True},
     8096:   {"name": "Jellyfin",     "description": "Jellyfin media server",                         "category": "selfhosted","is_access_port": True},
     8384:   {"name": "Syncthing UI", "description": "Syncthing web UI",                              "category": "selfhosted","is_access_port": True},
@@ -124,7 +128,10 @@ KNOWN_PORTS: dict[int, dict] = {
     8920:   {"name": "Jellyfin HTTPS","description": "Jellyfin HTTPS",                               "category": "selfhosted","is_access_port": True},
     8989:   {"name": "Sonarr",       "description": "Sonarr TV manager",                            "category": "selfhosted","is_access_port": True},
     9117:   {"name": "Prowlarr",     "description": "Prowlarr indexer manager (older default)",     "category": "selfhosted","is_access_port": True},
+    9120:   {"name": "Komodo",       "description": "Komodo deployment manager",                     "category": "selfhosted","is_access_port": True},
     9443:   {"name": "Portainer",    "description": "Portainer HTTPS",                               "category": "selfhosted","is_access_port": True},
+    9925:   {"name": "Mealie",       "description": "Mealie recipe manager",                         "category": "selfhosted","is_access_port": True},
+    51515:  {"name": "Kopia",        "description": "Kopia backup server UI",                        "category": "selfhosted","is_access_port": True},
     22000:  {"name": "Syncthing",    "description": "Syncthing sync protocol",                      "category": "selfhosted","is_access_port": False},
     21027:  {"name": "Syncthing",    "description": "Syncthing discovery",                          "category": "selfhosted","is_access_port": False},
     51413:  {"name": "Transmission", "description": "Transmission BitTorrent peer",                 "category": "selfhosted","is_access_port": False},
@@ -198,6 +205,7 @@ KNOWN_PORTS: dict[int, dict] = {
     9100:   {"name": "Node Exporter","description": "Prometheus node exporter",                      "category": "infra",     "is_access_port": False},
     10050:  {"name": "Zabbix agent", "description": "Zabbix agent",                                  "category": "infra",     "is_access_port": False},
     10051:  {"name": "Zabbix",       "description": "Zabbix server / proxy",                         "category": "infra",     "is_access_port": False},
+    61208:  {"name": "Glances",      "description": "Glances system monitor",                        "category": "infra",     "is_access_port": True},
 
     # ── Development ───────────────────────────────────────────
     4200:  {"name": "Angular",       "description": "Angular dev server",                            "category": "dev",       "is_access_port": True},

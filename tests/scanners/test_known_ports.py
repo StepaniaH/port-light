@@ -52,6 +52,63 @@ def test_homelab_defaults(monkeypatch, tmp_path):
     assert get_known_port(8006)["name"] == "Proxmox"
     assert get_known_port(51821)["name"] == "wg-easy"
     assert get_known_port(8971)["name"] == "Frigate"
+    assert get_known_port(1411) == {
+        "name": "Pocket ID",
+        "description": "Pocket ID passkey / OIDC provider",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(3012) == {
+        "name": "Vaultwarden WS",
+        "description": "Vaultwarden WebSocket notifications",
+        "category": "selfhosted",
+        "is_access_port": False,
+    }
+    assert get_known_port(8007) == {
+        "name": "Proxmox PBS",
+        "description": "Proxmox Backup Server web UI",
+        "category": "infra",
+        "is_access_port": True,
+    }
+    assert get_known_port(8090) == {
+        "name": "Beszel",
+        "description": "Beszel server monitoring hub",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(9120) == {
+        "name": "Komodo",
+        "description": "Komodo deployment manager",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(9925) == {
+        "name": "Mealie",
+        "description": "Mealie recipe manager",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(51515) == {
+        "name": "Kopia",
+        "description": "Kopia backup server UI",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(61208) == {
+        "name": "Glances",
+        "description": "Glances system monitor",
+        "category": "infra",
+        "is_access_port": True,
+    }
+    from backend.classification import collect_urls
+    assert collect_urls(
+        3012, ["0.0.0.0"], [], get_known_port(3012),
+        {"guess_urls": True, "url_host": "nas.lan", "url_scheme": "http"},
+    ) == []
+    assert collect_urls(
+        8090, ["0.0.0.0"], [], get_known_port(8090),
+        {"guess_urls": True, "url_host": "nas.lan", "url_scheme": "http"},
+    ) == ["http://nas.lan:8090"]
     assert get_known_port(1) is None
 
 

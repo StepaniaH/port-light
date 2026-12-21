@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 
 from .models import PortMapping
 from .netaddr import binding_ips, prefixless, safe_http_url, strip_brackets
-from .port_scanner import descendant_pids, is_host_netns_mode, socket_inodes_for_tree
+from .port_scanner import descendant_pids, is_host_netns_mode, socket_inodes_for_pid
 from .scan_status import ScanUnavailable
 from . import degradations
 
@@ -38,6 +38,10 @@ _NET_DRIVER: dict[str, str] = {}
 _NET_DRIVER_MAX = 256
 _LAST_PUBLISH: dict[str, list[dict]] = {}
 _LAST_PUBLISH_MAX = 256
+_INSPECT_CACHE: dict[str, tuple[tuple, dict]] = {}
+_INSPECT_CACHE_MAX = 512
+_ACTIVE_CONTAINER_STATES = frozenset({"running", "restarting", "paused"})
+_REQUIRED_SUMMARY_KEYS = ("State", "Created", "Names", "Ports")
 _TRAEFIK_BAD_HOST = re.compile(r"[\\^$+*?()\[\]{}|]")
 
 
@@ -63,12 +67,18 @@ def _mark_available(ok: bool) -> None:
         _AVAIL_AT = time.monotonic()
 
 
+def clear_caches() -> None:
+    with _LOCK:
+        _INSPECT_CACHE.clear()
+
+
 def _drop_client() -> None:
     global _CLIENT, _AVAIL, _AVAIL_AT
     with _LOCK:
         _CLIENT = None
         _AVAIL = False
         _AVAIL_AT = time.monotonic()
+        _INSPECT_CACHE.clear()
 
 
 def docker_available() -> bool:
@@ -113,53 +123,357 @@ class ContainerInfo:
     pids: set[int] = field(default_factory=set)
 
 
-def scan_containers() -> list[ContainerInfo]:
-    client = _docker_client()
-    if client is None:
-        _mark_available(False)
-        raise ScanUnavailable("Docker unavailable")
+def _sort_token(val):
+    if val is None:
+        return (0, 0, "")
+    if isinstance(val, bool):
+        return (1, int(val), "")
+    if isinstance(val, int):
+        return (2, val, "")
+    return (3, 0, str(val))
 
+
+def _tuple_sort_key(item: tuple) -> tuple:
+    return tuple(_sort_token(v) for v in item)
+
+
+def _summary_network_mode(row: dict) -> str:
+    host_cfg = row.get("HostConfig")
+    if not isinstance(host_cfg, dict):
+        return ""
+    return str(host_cfg.get("NetworkMode") or "").strip()
+
+
+def _is_host_or_joiner_mode(mode: str) -> bool:
+    low = mode.strip().lower()
+    return low == "host" or low.startswith("ns:") or low.startswith("container:")
+
+
+def _attrs_is_active_host_or_joiner(attrs: dict) -> bool:
+    raw_state = attrs.get("State")
+    status = (
+        str(raw_state.get("Status") or "")
+        if isinstance(raw_state, dict)
+        else str(raw_state or "")
+    ).strip().lower()
+    if status not in _ACTIVE_CONTAINER_STATES:
+        return False
+    mode = str((attrs.get("HostConfig") or {}).get("NetworkMode") or "")
+    return _is_host_or_joiner_mode(mode)
+
+
+def _forced_reinspect_ids(summaries: list[dict]) -> set[str]:
+    """IDs of active host-netns / container: joiners and any container they target."""
+    forced: set[str] = set()
+    by_id: dict[str, dict] = {}
+    by_name: dict[str, list[str]] = {}
+    all_cids: list[str] = []
+    active_joiner_refs: list[str] = []
+
+    for row in summaries:
+        if not isinstance(row, dict):
+            continue
+        cid = row.get("Id")
+        if not isinstance(cid, str) or not cid:
+            continue
+        by_id[cid] = row
+        all_cids.append(cid)
+        names = row.get("Names")
+        if isinstance(names, (list, tuple)):
+            for raw_name in names:
+                if not isinstance(raw_name, str):
+                    continue
+                clean = raw_name.lstrip("/")
+                if clean:
+                    by_name.setdefault(clean, []).append(cid)
+        state = row.get("State")
+        state_low = state.strip().lower() if isinstance(state, str) else ""
+        if state_low not in _ACTIVE_CONTAINER_STATES:
+            continue
+        mode = _summary_network_mode(row)
+        if _is_host_or_joiner_mode(mode):
+            forced.add(cid)
+            if mode.lower().startswith("container:"):
+                ref = mode.split(":", 1)[1].strip()
+                if ref:
+                    active_joiner_refs.append(ref)
+
+    seen_refs: set[str] = set()
+    queue = list(active_joiner_refs)
+    while queue:
+        ref = queue.pop(0)
+        if ref in seen_refs:
+            continue
+        seen_refs.add(ref)
+        matched: list[str] = []
+        clean_ref = ref.lstrip("/")
+        if clean_ref in by_name:
+            matched.extend(by_name[clean_ref])
+        if ref in by_id:
+            matched.append(ref)
+        elif len(ref) >= 12:
+            for cid in all_cids:
+                if cid.startswith(ref):
+                    matched.append(cid)
+        for target_cid in matched:
+            if target_cid in forced:
+                continue
+            forced.add(target_cid)
+            target_mode = _summary_network_mode(by_id[target_cid])
+            if target_mode.lower().startswith("container:"):
+                next_ref = target_mode.split(":", 1)[1].strip()
+                if next_ref and next_ref not in seen_refs:
+                    queue.append(next_ref)
+    return forced
+
+
+def _summary_fingerprint(row: dict) -> tuple | None:
+    if not isinstance(row, dict):
+        return None
+    cid = row.get("Id")
+    if not isinstance(cid, str) or not cid:
+        return None
+    for key in _REQUIRED_SUMMARY_KEYS:
+        if key not in row or row[key] is None:
+            return None
+    state = row["State"]
+    if not isinstance(state, str):
+        return None
+    created = row["Created"]
+    raw_names = row["Names"]
+    raw_ports = row["Ports"]
+    if not isinstance(raw_names, (list, tuple)) or not isinstance(raw_ports, (list, tuple)):
+        return None
+    names = tuple(raw_names)
+    ports_list: list[tuple] = []
+    for p in raw_ports:
+        if not isinstance(p, dict):
+            return None
+        ports_list.append((
+            p.get("IP"),
+            p.get("PrivatePort"),
+            p.get("PublicPort"),
+            p.get("Type"),
+        ))
+    ports_tuple = tuple(sorted(ports_list, key=_tuple_sort_key))
+
+    host_cfg = row.get("HostConfig")
+    network_mode = host_cfg.get("NetworkMode") if isinstance(host_cfg, dict) else None
+
+    net_settings = row.get("NetworkSettings")
+    networks_raw = net_settings.get("Networks") if isinstance(net_settings, dict) else None
+    nets_list: list[tuple] = []
+    if isinstance(networks_raw, dict):
+        for net_name, net_cfg in networks_raw.items():
+            if not isinstance(net_cfg, dict):
+                nets_list.append((net_name, None, None, None, None, None))
+                continue
+            ipam = net_cfg.get("IPAMConfig")
+            ipam_dict = ipam if isinstance(ipam, dict) else {}
+            nets_list.append((
+                net_name,
+                net_cfg.get("NetworkID"),
+                net_cfg.get("IPAddress"),
+                net_cfg.get("GlobalIPv6Address"),
+                ipam_dict.get("IPv4Address"),
+                ipam_dict.get("IPv6Address"),
+            ))
+    nets_tuple = tuple(sorted(nets_list, key=_tuple_sort_key))
+
+    labels_raw = row.get("Labels")
+    if isinstance(labels_raw, dict):
+        labels_tuple = tuple(sorted(labels_raw.items(), key=_tuple_sort_key))
+    else:
+        labels_tuple = ()
+
+    fp = (
+        cid,
+        state,
+        created,
+        names,
+        ports_tuple,
+        network_mode,
+        nets_tuple,
+        labels_tuple,
+    )
+    try:
+        hash(fp)
+    except TypeError:
+        return None
+    return fp
+
+
+def _is_not_found_error(exc: Exception) -> bool:
+    if HAS_DOCKER and isinstance(exc, docker.errors.NotFound):
+        return True
+    if getattr(exc, "status_code", None) == 404:
+        return True
+    resp = getattr(exc, "response", None)
+    return getattr(resp, "status_code", None) == 404
+
+
+def _lookup_inspect(cid: str, fp: tuple) -> dict | None:
+    with _LOCK:
+        entry = _INSPECT_CACHE.get(cid)
+        if entry is None or entry[0] != fp:
+            return None
+        _INSPECT_CACHE[cid] = _INSPECT_CACHE.pop(cid)
+        return entry[1]
+
+
+def _cache_inspect(cid: str, fp: tuple, attrs: dict) -> None:
+    with _LOCK:
+        _lru_put(_INSPECT_CACHE, cid, (fp, attrs), _INSPECT_CACHE_MAX)
+
+
+def _evict_inspect(cid: str) -> None:
+    with _LOCK:
+        _INSPECT_CACHE.pop(cid, None)
+
+
+def _scan_containers_low_level(
+    list_fn,
+    inspect_fn,
+) -> list[tuple[dict, str, str, dict, str | None]]:
+    try:
+        summaries = list_fn(all=True) or []
+    except Exception:
+        _drop_client()
+        degradations.report("docker", "daemon", "list failed")
+        raise ScanUnavailable("Docker list failed")
+
+    forced_ids = _forced_reinspect_ids(summaries)
+    seen_cids: set[str] = set()
+    inspected: list[tuple[dict, str, str, dict, str | None]] = []
+
+    for row in summaries:
+        if not isinstance(row, dict):
+            continue
+        cid = row.get("Id")
+        if not isinstance(cid, str) or not cid:
+            continue
+        seen_cids.add(cid)
+        fp = None if cid in forced_ids else _summary_fingerprint(row)
+        attrs = _lookup_inspect(cid, fp) if fp is not None else None
+        if attrs is None:
+            try:
+                attrs = inspect_fn(cid) or {}
+            except Exception as exc:
+                if _is_not_found_error(exc):
+                    _evict_inspect(cid)
+                    seen_cids.discard(cid)
+                    continue
+                _drop_client()
+                degradations.report("docker", "daemon", "list failed")
+                raise ScanUnavailable("Docker list failed")
+            if fp is not None and not _attrs_is_active_host_or_joiner(attrs):
+                _cache_inspect(cid, fp, attrs)
+            else:
+                _evict_inspect(cid)
+
+        raw_name = attrs.get("Name")
+        if raw_name is not None:
+            name = str(raw_name).lstrip("/")
+        else:
+            raw_names = row.get("Names") or ()
+            name = str(raw_names[0]).lstrip("/") if raw_names else ""
+        raw_state = attrs.get("State")
+        if isinstance(raw_state, dict):
+            status = str(raw_state.get("Status") or row.get("State") or "")
+        elif raw_state is not None:
+            status = str(raw_state)
+        else:
+            status = str(row.get("State") or "")
+        labels = (attrs.get("Config") or {}).get("Labels") or {}
+        eff_cid = (attrs.get("Id") or cid or "") or None
+        inspected.append((attrs, name, status, labels, eff_cid))
+
+    with _LOCK:
+        stale = [k for k in _INSPECT_CACHE if k not in seen_cids]
+        for k in stale:
+            del _INSPECT_CACHE[k]
+    return inspected
+
+
+def _scan_containers_collection(client) -> list[tuple[dict, str, str, dict, str | None]]:
     try:
         containers = client.containers.list(all=True, ignore_removed=True)
     except Exception:
         _drop_client()
         degradations.report("docker", "daemon", "list failed")
         raise ScanUnavailable("Docker list failed")
+    out: list[tuple[dict, str, str, dict, str | None]] = []
+    for c in containers:
+        attrs = c.attrs or {}
+        labels = c.labels or {}
+        cid = getattr(c, "id", None) or (attrs.get("Id") or "") or None
+        out.append((attrs, c.name, c.status, labels, cid))
+    return out
+
+
+def _build_container_info(
+    client,
+    attrs: dict,
+    *,
+    name: str,
+    status: str,
+    labels: dict,
+    cid: str | None,
+) -> tuple[ContainerInfo, dict]:
+    host_config = attrs.get("HostConfig") or {}
+    network_mode = host_config.get("NetworkMode") or ""
+    raw_state = attrs.get("State")
+    state = raw_state if isinstance(raw_state, dict) else {}
+    pid = int(state.get("Pid") or 0) or None
+    config = attrs.get("Config") or {}
+    env = config.get("Env")
+    vurls, vport = extract_nginx_vhosts(labels, env)
+    ports = extract_ports(attrs)
+    ports.extend(_macvlan_ports(client, attrs, ports))
+    info = ContainerInfo(
+        name=name,
+        status=status,
+        image=config.get("Image", "unknown"),
+        ports=ports,
+        compose_project=labels.get("com.docker.compose.project"),
+        compose_service=labels.get("com.docker.compose.service"),
+        network_mode=network_mode or None,
+        pid=pid,
+        urls=extract_label_urls(labels, env, include_nginx=False, ports=ports),
+        vhost_urls=vurls,
+        vhost_port=vport,
+        label_port=_traefik_service_port(labels),
+        port_labels=extract_port_labels(labels),
+        container_id=cid,
+    )
+    exposed = config.get("ExposedPorts") or {}
+    return info, exposed
+
+
+def scan_containers() -> list[ContainerInfo]:
+    client = _docker_client()
+    if client is None:
+        _mark_available(False)
+        raise ScanUnavailable("Docker unavailable")
+
+    api = getattr(client, "api", None)
+    list_fn = getattr(api, "containers", None)
+    inspect_fn = getattr(api, "inspect_container", None)
+    if callable(list_fn) and callable(inspect_fn):
+        inspected = _scan_containers_low_level(list_fn, inspect_fn)
+    else:
+        inspected = _scan_containers_collection(client)
     _mark_available(True)
 
     result: list[ContainerInfo] = []
     exposed_by_id: dict[str, dict] = {}
-    for c in containers:
-        labels = c.labels or {}
-        attrs = c.attrs or {}
-        host_config = attrs.get("HostConfig") or {}
-        network_mode = host_config.get("NetworkMode") or ""
-        state = attrs.get("State") or {}
-        pid = int(state.get("Pid") or 0) or None
-        cid = getattr(c, "id", None) or (attrs.get("Id") or "") or None
-
-        env = (attrs.get("Config") or {}).get("Env")
-        vurls, vport = extract_nginx_vhosts(labels, env)
-        ports = extract_ports(attrs)
-        ports.extend(_macvlan_ports(client, attrs, ports))
-        result.append(ContainerInfo(
-            name=c.name,
-            status=c.status,
-            image=attrs.get("Config", {}).get("Image", "unknown"),
-            ports=ports,
-            compose_project=labels.get("com.docker.compose.project"),
-            compose_service=labels.get("com.docker.compose.service"),
-            network_mode=network_mode or None,
-            pid=pid,
-            urls=extract_label_urls(labels, env, include_nginx=False, ports=ports),
-            vhost_urls=vurls,
-            vhost_port=vport,
-            label_port=_traefik_service_port(labels),
-            port_labels=extract_port_labels(labels),
-            container_id=cid,
-        ))
+    for attrs, name, status, labels, cid in inspected:
+        info, exposed = _build_container_info(
+            client, attrs, name=name, status=status, labels=labels, cid=cid,
+        )
+        result.append(info)
         if cid:
-            exposed_by_id[cid] = (attrs.get("Config") or {}).get("ExposedPorts") or {}
+            exposed_by_id[cid] = exposed
     _attach_host_netns_sockets(result, exposed_by_id)
     return result
 
@@ -234,10 +548,13 @@ def _attach_host_netns_sockets(
             _add_expose_ports(c.ports, exposed_by_id.get(c.container_id) or {})
         if not c.pid:
             continue
-        c.pids = set(descendant_pids(c.pid))
-        if c.pid:
-            c.pids.add(c.pid)
-        c.socket_inodes = socket_inodes_for_tree(c.pid)
+        tree_pids = set(descendant_pids(c.pid))
+        tree_pids.add(c.pid)
+        c.pids = tree_pids
+        inodes: set[int] = set()
+        for child_pid in tree_pids:
+            inodes |= socket_inodes_for_pid(child_pid)
+        c.socket_inodes = inodes
 
 
 def _add_expose_ports(ports: list[PortMapping], exposed: dict) -> None:
