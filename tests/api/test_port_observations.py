@@ -174,6 +174,20 @@ def test_observation_intra_project_and_family_aware_compose_conflicts(empty_scan
         assert disjoint_entry["compose_conflict"] is False
 
 
+def test_observation_respects_macvlan_compose_isolation(empty_scan, monkeypatch):
+    monkeypatch.setattr(main, "scan_compose_tree", lambda *_a, **_kw: ComposeScan(ports=[
+        ComposePort(80, "proxy/compose.yml", "proxy", "nginx", protocol="tcp", host_ip="0.0.0.0", mapping_source="ports"),
+        ComposePort(80, "dns/compose.yml", "dns", "pihole", protocol="tcp", host_ip="192.168.1.250", mapping_source="lan"),
+        ComposePort(53, "dns1/compose.yml", "dns1", "a", protocol="udp", host_ip="192.168.1.250", mapping_source="lan"),
+        ComposePort(53, "dns2/compose.yml", "dns2", "b", protocol="udp", host_ip="192.168.1.250", mapping_source="lan"),
+    ]))
+    with TestClient(main.app) as client:
+        isolated = client.get("/api/observations/ports/80", params={"protocol": "tcp"}).json()["current"]["entries"][0]
+        colliding = client.get("/api/observations/ports/53", params={"protocol": "udp"}).json()["current"]["entries"][0]
+        assert isolated["compose_conflict"] is False
+        assert colliding["compose_conflict"] is True
+
+
 def test_single_port_observation_ignores_lower_active_ports_and_respects_protocol(empty_scan, monkeypatch):
     monkeypatch.setattr(main, "scan_listening_ports", lambda **_kw: [
         ListeningPort(port=22, protocol="tcp", ip="0.0.0.0", process_name="sshd", pid=100),

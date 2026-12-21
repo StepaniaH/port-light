@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Callable
 
 from . import degradations, history
-from .classification import binds_overlap, manual_entry_priority
+from .classification import compose_conflict, manual_entry_priority
 from .models import PortMapping
 from .netaddr import clean_bind_ip, proto_family_of
 from .occupancy_monitor import complete
@@ -73,21 +73,16 @@ def _bindings(value, source: str) -> list[dict]:
 
 
 def _compose_conflict(records: list) -> bool:
-    by_service: dict[tuple[str, str], list[str | None]] = {}
-    for record in records:
-        key = (
-            str(getattr(record, "project_dir", "") or ""),
-            str(getattr(record, "service_name", "") or ""),
-        )
-        by_service.setdefault(key, []).append(
-            getattr(record, "host_ip", None),
-        )
-    groups = list(by_service.values())
-    for index, left in enumerate(groups):
-        for right in groups[index + 1:]:
-            if any(binds_overlap(a, b) for a in left for b in right):
-                return True
-    return False
+    return compose_conflict([
+        {
+            "project_dir": str(getattr(record, "project_dir", "") or ""),
+            "service_name": str(getattr(record, "service_name", "") or ""),
+            "host_ip": getattr(record, "host_ip", None),
+            "protocol": getattr(record, "protocol", None),
+            "mapping_source": getattr(record, "mapping_source", None),
+        }
+        for record in records
+    ])
 
 
 def _observation_index(snap: dict) -> dict:

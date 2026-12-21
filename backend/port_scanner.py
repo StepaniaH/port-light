@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 
 from .scan_status import ScanUnavailable
 from . import degradations
-from .netaddr import normalize_ip
+from .netaddr import normalize_ip, strip_zone
 
 
 @dataclass
@@ -267,16 +267,24 @@ def parse_lsof_line(line: str) -> ListeningPort | None:
         return None
     if not 0 < port <= 65535:
         return None
-    host = m.group("name")[: m.group("name").rfind(":")]
-    if host.startswith("[") and host.endswith("]"):
+    if host.startswith("["):
+        if "]" not in host:
+            return None
+        inner, _, rest = host[1:].partition("]")
+        if rest and not rest.startswith("%"):
+            return None
         protocol += "6"
-        host = host[1:-1]
-    elif host != "*" and ":" in host:
-        protocol += "6"
-    if host in ("*", ""):
+        host_clean = strip_zone(inner)
+    elif "]" in host:
+        return None
+    else:
+        host_clean = strip_zone(host)
+        if host_clean != "*" and ":" in host_clean:
+            protocol += "6"
+    if host_clean in ("*", ""):
         ip = "0.0.0.0"
     else:
-        ip = host
+        ip = normalize_ip(host_clean)
     return ListeningPort(port=port, protocol=protocol, ip=ip,
                          process_name=m.group("command").rsplit("/", 1)[-1],
                          pid=pid)
@@ -393,18 +401,21 @@ def parse_ss_line(line: str) -> ListeningPort | None:
 
 
 def _split_local_spec(local_spec: str, proto: str = "tcp") -> tuple[str, int | None, str]:
-    if "]" in local_spec:
-        addr_part, _, port_part = local_spec.rpartition("]")
-        ip = addr_part.strip("[]")
-        port_str = port_part.lstrip(":")
+    if local_spec.startswith("["):
+        if "]" not in local_spec:
+            return "", None, "tcp6"
+        addr_part, _, port_part = local_spec[1:].partition("]")
+        zone_part, sep, port_str = port_part.rpartition(":")
+        if not sep or (zone_part and not zone_part.startswith("%")):
+            return "", None, "tcp6"
+        ip = strip_zone(addr_part)
         family = "tcp6"
-    elif local_spec.count(":") > 1 and not local_spec.replace(".", "").replace(":", "").isdigit():
-        # bare IPv6 without brackets is unusual in ss; fall through
-        ip, _, port_str = local_spec.rpartition(":")
-        family = "tcp6"
+    elif "]" in local_spec:
+        return "", None, "tcp"
     elif ":" in local_spec:
-        ip, port_str = local_spec.rsplit(":", 1)
-        family = "tcp"
+        host_part, _, port_str = local_spec.rpartition(":")
+        ip = strip_zone(host_part)
+        family = "tcp6" if ":" in ip else "tcp"
     else:
         return "", None, "tcp"
     try:

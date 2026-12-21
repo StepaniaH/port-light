@@ -1196,6 +1196,244 @@ def test_scan_containers_marks_client_missing(monkeypatch):
     assert marked == [False]
 
 
+def test_scan_containers_ignores_ephemeral_removed_container_and_fails_on_daemon_error(monkeypatch):
+    import docker.errors
+    from docker.models.containers import ContainerCollection
+    from backend import degradations, docker_scanner as ds
+
+    steady_attrs = {
+        "Id": "steady-111111111111",
+        "Name": "/steady",
+        "State": {"Status": "running", "Pid": 0},
+        "Config": {"Image": "nginx:alpine", "Labels": {}},
+        "HostConfig": {
+            "NetworkMode": "bridge",
+            "PortBindings": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]},
+        },
+        "NetworkSettings": {"Ports": {}, "Networks": {}},
+    }
+
+    class FakeLowLevelApi:
+        def __init__(self, *, fail_daemon: bool = False):
+            self.fail_daemon = fail_daemon
+
+        def containers(self, **_kwargs):
+            if self.fail_daemon:
+                raise docker.errors.APIError("daemon down")
+            return [{"Id": "ephemeral-000000000000"}, {"Id": "steady-111111111111"}]
+
+        def inspect_container(self, cid):
+            if cid == "ephemeral-000000000000":
+                raise docker.errors.NotFound("No such container")
+            return steady_attrs
+
+    class FakeClient:
+        def __init__(self, *, fail_daemon: bool = False):
+            self.api = FakeLowLevelApi(fail_daemon=fail_daemon)
+            self.containers = ContainerCollection(client=self)
+
+    marked = []
+    dropped = []
+    monkeypatch.setattr(ds, "_mark_available", lambda ok: marked.append(ok))
+    monkeypatch.setattr(ds, "_drop_client", lambda: dropped.append(True))
+
+    monkeypatch.setattr(ds, "_docker_client", lambda: FakeClient())
+    found = ds.scan_containers()
+    assert [c.name for c in found] == ["steady"]
+    assert [(p.host_port, p.container_port, p.protocol) for p in found[0].ports] == [(8080, 80, "tcp")]
+    assert marked == [True]
+    assert dropped == []
+
+    degradations.reset()
+    monkeypatch.setattr(ds, "_docker_client", lambda: FakeClient(fail_daemon=True))
+    with pytest.raises(ds.ScanUnavailable):
+        ds.scan_containers()
+    assert dropped == [True]
+    assert any(d["source"] == "docker" for d in degradations.recent())
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        (
+            'tcp   LISTEN 0  128  [fe80::1]%eth0:53  [::]:*  users:(("dnsmasq",pid=42,fd=6))',
+            (53, "tcp6", "fe80::1", "dnsmasq", 42),
+        ),
+        (
+            "udp   UNCONN 0  0    [fe80::1]%eth0:53  [::]:*",
+            (53, "udp6", "fe80::1", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  [::1]%lo:5353  [::]:*",
+            (5353, "tcp6", "::1", None, None),
+        ),
+        (
+            "udp   UNCONN 0  0    [::1]%lo:5353  [::]:*",
+            (5353, "udp6", "::1", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  [fe80::1%eth0]:53  [::]:*",
+            (53, "tcp6", "fe80::1", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  fe80::1%eth0:53  :::*",
+            (53, "tcp6", "fe80::1", None, None),
+        ),
+        (
+            "udp   UNCONN 0  0    127.0.0.53%lo:53  0.0.0.0:*",
+            (53, "udp", "127.0.0.53", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  127.0.0.53%lo:53  0.0.0.0:*",
+            (53, "tcp", "127.0.0.53", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  [fe80::1]%eth0:0:53  [::]:*",
+            (53, "tcp6", "fe80::1", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  [fe80::1]%eth0:ssh  [::]:*",
+            (22, "tcp6", "fe80::1", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  ::1:5353  :::*",
+            (5353, "tcp6", "::1", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  [::]%eth0:443  [::]:*",
+            (443, "tcp6", "::", None, None),
+        ),
+        (
+            "tcp   LISTEN 0  128  0.0.0.0%eth0:80  0.0.0.0:*",
+            (80, "tcp", "0.0.0.0", None, None),
+        ),
+        (
+            "tcp6  LISTEN 0  128  *%eth0:443  *:*",
+            (443, "tcp6", "::", None, None),
+        ),
+    ],
+)
+def test_ss_scoped_listeners(line, expected):
+    lp = parse_ss_line(line)
+    assert lp is not None
+    assert (lp.port, lp.protocol, lp.ip, lp.process_name, lp.pid) == expected
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "tcp   LISTEN 0  128  [fe80::1]garbage:53  [::]:*",
+        "tcp   LISTEN 0  128  [fe80::1]  [::]:*",
+        "tcp   LISTEN 0  128  [fe80::1]%eth0  [::]:*",
+        "tcp   LISTEN 0  128  [fe80::1:53  [::]:*",
+        "tcp   LISTEN 0  128  fe80::1]:53  [::]:*",
+    ],
+)
+def test_ss_scoped_listeners_reject_malformed(line):
+    assert parse_ss_line(line) is None
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        (
+            "caddy  777 root  6u  IPv6 0x111  0t0  TCP [fe80::1%en0]:53 (LISTEN)",
+            (53, "tcp6", "fe80::1"),
+        ),
+        (
+            "mDNSRespo  401 root  20u  IPv6 0x222  0t0  UDP [fe80::1%en0]:5353",
+            (5353, "udp6", "fe80::1"),
+        ),
+        (
+            "caddy  777 root  6u  IPv6 0x111  0t0  TCP [fe80::1]%en0:53 (LISTEN)",
+            (53, "tcp6", "fe80::1"),
+        ),
+        (
+            "caddy  777 root  6u  IPv6 0x111  0t0  TCP fe80::1%en0:53 (LISTEN)",
+            (53, "tcp6", "fe80::1"),
+        ),
+        (
+            "dnsd  100 root  5u  IPv4 0x333  0t0  UDP 127.0.0.1%lo0:53",
+            (53, "udp", "127.0.0.1"),
+        ),
+    ],
+)
+def test_lsof_scoped_listeners(line, expected):
+    lp = parse_lsof_line(line)
+    assert lp is not None
+    assert (lp.port, lp.protocol, lp.ip) == expected
+
+
+def test_compose_network_mode_preserves_target_case(tmp_path, monkeypatch):
+    from backend import compose_scanner as cs
+
+    assert cs._normalize_network_mode("HOST") == "host"
+    assert cs._normalize_network_mode(" Bridge ") == "bridge"
+    assert cs._normalize_network_mode("NONE") == "none"
+    assert cs._normalize_network_mode("NS:/run/CustomNetNS/app") == "ns:/run/CustomNetNS/app"
+    assert cs._normalize_network_mode("ns:/run/CustomNetNS/app") == "ns:/run/CustomNetNS/app"
+    assert cs._normalize_network_mode("SERVICE:MyWeb") == "service:MyWeb"
+    assert cs._normalize_network_mode("Container:MySidecar") == "container:MySidecar"
+    assert cs._normalize_network_mode("MyCustomNet") == "MyCustomNet"
+    assert cs._normalize_network_mode("") is None
+    assert cs._normalize_network_mode(None) is None
+
+    assert cs._is_shared_netns("service:MyWeb") is True
+    assert cs._is_shared_netns("SERVICE:MyWeb") is True
+    assert cs._is_shared_netns("container:MySidecar") is True
+    assert cs._is_shared_netns("Container:MySidecar") is True
+    assert cs._is_shared_netns("ns:/run/CustomNetNS/app") is False
+
+    host_ns_file = tmp_path / "CustomNetNS" / "HostNet"
+    host_ns_file.parent.mkdir()
+    host_ns_file.write_text("", encoding="utf-8")
+
+    # Simulate a case-sensitive bind-mounted host netns at a mixed-case path.
+    real_is_host = cs.is_host_netns_mode
+    seen_modes = []
+
+    def check_host_mode(mode):
+        seen_modes.append(mode)
+        if mode == f"ns:{host_ns_file}":
+            return True
+        return real_is_host(mode)
+
+    monkeypatch.setattr(cs, "is_host_netns_mode", check_host_mode)
+
+    (tmp_path / "compose.yml").write_text(
+        "services:\n"
+        "  custom_ns:\n"
+        "    network_mode: NS:/run/CustomNetNS/app\n"
+        "    ports:\n      - '8080:80'\n"
+        "  host_ns:\n"
+        f"    network_mode: NS:{host_ns_file}\n"
+        "    expose:\n      - '8081'\n"
+        "  upper_host:\n"
+        "    network_mode: HOST\n"
+        "    expose:\n      - '8082'\n"
+        "  joined_svc:\n"
+        "    network_mode: SERVICE:MyWeb\n"
+        "    ports:\n      - '8083:80'\n"
+        "  joined_ctr:\n"
+        "    network_mode: Container:MySidecar\n"
+        "    ports:\n      - '8084:80'\n",
+        encoding="utf-8",
+    )
+
+    ports = scan_compose_files(str(tmp_path))
+    by_svc = {p.service_name: p for p in ports}
+    assert set(by_svc) == {"custom_ns", "host_ns", "upper_host"}
+    assert by_svc["custom_ns"].port == 8080
+    assert by_svc["custom_ns"].network_mode == "ns:/run/CustomNetNS/app"
+    assert by_svc["host_ns"].port == 8081
+    assert by_svc["host_ns"].mapping_source == "expose"
+    assert by_svc["host_ns"].network_mode == f"ns:{host_ns_file}"
+    assert by_svc["upper_host"].port == 8082
+    assert by_svc["upper_host"].network_mode == "host"
+    assert f"ns:{host_ns_file}" in seen_modes
+
+
+
 def test_unquoted_sexagesimal_ports_stay_strings(tmp_path):
     app = tmp_path / "ssh"
     app.mkdir()

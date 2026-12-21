@@ -120,7 +120,7 @@ def scan_containers() -> list[ContainerInfo]:
         raise ScanUnavailable("Docker unavailable")
 
     try:
-        containers = client.containers.list(all=True)
+        containers = client.containers.list(all=True, ignore_removed=True)
     except Exception:
         _drop_client()
         degradations.report("docker", "daemon", "list failed")

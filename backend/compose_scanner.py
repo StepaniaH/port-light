@@ -203,6 +203,21 @@ def _project_display_name(raw_name, fallback: str) -> str:
     return fallback
 
 
+def _normalize_network_mode(raw) -> str | None:
+    text = str(_unwrap_compose(raw) or "").strip()
+    if not text:
+        return None
+    lower = text.lower()
+    if lower in ("host", "bridge", "none"):
+        return lower
+    prefix, sep, target = text.partition(":")
+    if sep:
+        scheme = prefix.strip().lower()
+        if scheme in ("ns", "service", "container"):
+            return f"{scheme}:{target.strip()}"
+    return text
+
+
 def _is_host_network(net: str | None) -> bool:
     return is_host_netns_mode(net)
 
@@ -210,7 +225,8 @@ def _is_host_network(net: str | None) -> bool:
 def _is_shared_netns(net: str | None) -> bool:
     if not net:
         return False
-    return net.startswith("service:") or net.startswith("container:")
+    lower = net.strip().lower()
+    return lower.startswith("service:") or lower.startswith("container:")
 
 
 def _macvlan_network_names(data: dict) -> set[str]:
@@ -764,7 +780,7 @@ def _parse_compose_data(
             svc_cfg, filepath, env_vars, frozenset(), local_services, work_dir,
             cache=cache, scan_root=scan_root,
         )
-        net = str(_unwrap_compose(svc_cfg.get("network_mode")) or "").strip().lower() or None
+        net = _normalize_network_mode(svc_cfg.get("network_mode"))
         if _is_shared_netns(net):
             continue
         entries: list = []
