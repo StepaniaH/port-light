@@ -251,3 +251,99 @@ def test_suggest_and_reserve_reject_inverted_explicit_bounds(monkeypatch):
     )
     assert rejected.status_code == 400
     assert port_store.get_manual_ports() == []
+
+
+@pytest.mark.parametrize(
+    "range_start,range_end,start,end,expected",
+    [
+        (1, 9999, None, None, (1024, 9999)),
+        (1, 9999, None, 2000, (1024, 2000)),
+        (1, 9999, None, 1024, (1024, 1024)),
+        (1, 9999, None, 1023, (1, 1023)),
+        (1, 9999, None, 500, (1, 500)),
+        (1, 500, None, None, (1, 500)),
+        (500, 100, None, None, (100, 500)),
+        (5000, 100, None, None, (1024, 5000)),
+        (2000, 9999, None, None, (2000, 9999)),
+        (1, 9999, 1, None, (1, 9999)),
+        (1, 9999, 80, 90, (80, 90)),
+    ],
+)
+def test_resolve_allocation_range_floor_and_bounds(range_start, range_end, start, end, expected):
+    import backend.main as main
+
+    values = {"port_range_start": range_start, "port_range_end": range_end}
+    assert main._resolve_allocation_range(values, start, end) == expected
+
+
+@pytest.mark.parametrize(
+    "range_start,range_end,start,end",
+    [
+        (1, 9999, 20000, None),
+        (100, 9999, None, 50),
+        (1, 9999, 200, 100),
+    ],
+)
+def test_resolve_allocation_range_rejects_inverted_bounds(range_start, range_end, start, end):
+    from fastapi import HTTPException
+    import backend.main as main
+
+    values = {"port_range_start": range_start, "port_range_end": range_end}
+    with pytest.raises(HTTPException) as exc:
+        main._resolve_allocation_range(values, start, end)
+    assert exc.value.status_code == 400
+
+
+def test_suggest_default_floor_preserves_dashboard_and_explicit_overrides(monkeypatch):
+    from backend import port_store
+
+    client = TestClient(app)
+
+    # Dashboard display/summary range stays 1-9999.
+    summary = client.get("/api/ports").json()["summary"]
+    assert summary["range_start"] == 1
+    assert summary["range_end"] == 9999
+
+    # Unconstrained suggest starts at 1024.
+    default_res = client.get("/api/ports/suggest", params={"count": 2})
+    assert default_res.status_code == 200
+    assert default_res.json()["ports"] == [1024, 1025]
+    assert default_res.json()["range"] == {"start": 1024, "end": 9999}
+
+    # Sub-1024 upper bound stays below 1024.
+    sub_res = client.get("/api/ports/suggest", params={"count": 2, "end": 500})
+    assert sub_res.status_code == 200
+    assert sub_res.json()["ports"] == [1, 2]
+    assert sub_res.json()["range"] == {"start": 1, "end": 500}
+
+    # Explicit start below 1024 is honored verbatim.
+    explicit_one = client.get("/api/ports/suggest", params={"count": 2, "start": 1})
+    assert explicit_one.status_code == 200
+    assert explicit_one.json()["ports"] == [1, 2]
+    assert explicit_one.json()["range"] == {"start": 1, "end": 9999}
+
+    explicit_80 = client.get("/api/ports/suggest", params={"count": 1, "start": 80, "end": 90})
+    assert explicit_80.status_code == 200
+    assert explicit_80.json()["ports"] == [80]
+    assert explicit_80.json()["range"] == {"start": 80, "end": 90}
+
+    # Non-privileged ports such as 6000 and 6667 are never filtered out.
+    for port in (6000, 6667):
+        res = client.get("/api/ports/suggest", params={"start": port, "end": port})
+        assert res.status_code == 200
+        assert res.json()["ports"] == [port]
+
+    # Explicit named rule covering < 1024 honors the rule bounds verbatim.
+    port_store.set_port_rules([{"name": "privileged", "start": 80, "end": 2000, "projects": []}])
+    rule_res = client.get("/api/ports/suggest", params={"rule": "privileged", "count": 2})
+    assert rule_res.status_code == 200
+    assert rule_res.json()["ports"] == [80, 81]
+    assert rule_res.json()["range"] == {"start": 80, "end": 2000}
+
+    # Configured PORT_RANGE_END < 1024 keeps resolved low bound < 1024.
+    monkeypatch.setenv("PORT_RANGE_END", "500")
+    low_cfg = client.get("/api/ports/suggest", params={"count": 2})
+    assert low_cfg.status_code == 200
+    assert low_cfg.json()["ports"] == [1, 2]
+    assert low_cfg.json()["range"] == {"start": 1, "end": 500}
+

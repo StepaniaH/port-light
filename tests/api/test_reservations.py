@@ -255,3 +255,27 @@ def test_limit_diagnostics_are_current_and_hidden_gate_safe(monkeypatch, compose
         summary = client.get('/api/ports', headers={'X-Hidden-Unlock': 'unlock'}).json()['summary']
         assert summary['compose_diagnostics'] == [{'code': 'port_range', 'file': 'compose.yaml',
                                                    'range': '20000-24096', 'limit': 4096}]
+
+
+def test_default_reservation_uses_unprivileged_floor_and_replays_cleanly(monkeypatch):
+    headers = {"Idempotency-Key": secrets.token_urlsafe(32)}
+    body = {"count": 2, "label": "app", "ttl": None}
+    with TestClient(main.app) as client:
+        first = client.post("/api/reservations", json=body, headers=headers)
+        assert first.status_code == 200
+        data = first.json()
+        assert data["ports"] == [1024, 1025]
+        assert data["reserved"] == [1024, 1025]
+        assert data["range"] == {"start": 1024, "end": 9999}
+
+        port_store._FILE_MEMO.clear()
+        main._monitor.reset()
+        monkeypatch.setattr(main, "_allocation_snapshot", lambda *a: pytest.fail("replay rescanned"))
+        replay = client.post("/api/reservations", json=body, headers=headers)
+        assert replay.status_code == 200
+        assert replay.json() == data
+
+        recovered = client.get("/api/reservations/request", headers=headers)
+        assert recovered.status_code == 200
+        assert recovered.json() == data
+
