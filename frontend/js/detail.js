@@ -1,19 +1,19 @@
 /* Port detail drawer: desktop side panel, mobile modal, hide/unhide actions. */
 
-import { S, saveView } from './state.js?v=134';
-import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=134';
-import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=134';
-import { trapTab } from './a11y.js?v=134';
-import { api, fetchHostOccupancy } from './api.js?v=134';
-import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost } from './hosts.js?v=134';
-import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=134';
+import { S, saveView } from './state.js?v=135';
+import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=135';
+import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=135';
+import { trapTab } from './a11y.js?v=135';
+import { api, fetchHostOccupancy } from './api.js?v=135';
+import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost } from './hosts.js?v=135';
+import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=135';
 import {
   render, syncHiddenButton, getKnownForFree, hiddenOccupancy, buildSearchContext,
   getCellLabel, showCopyToast, applyPendingGridFocus, freeStub, pendingStub,
   portFromList,
-} from './grid.js?v=134';
-import { closeModals, modalOpen, openModal } from './modal.js?v=134';
-import { portUiLinksHtml } from './ui-links.js?v=134';
+} from './grid.js?v=135';
+import { closeModals, modalOpen, openModal } from './modal.js?v=135';
+import { portUiLinksHtml } from './ui-links.js?v=135';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 const CONTAINER_STATUSES = new Set([
@@ -537,7 +537,8 @@ export function configureDetail(actions) {
     html += otherHtml;
 
     if (!remote && !p.is_reservation && (p.manual_label != null || p.source_type === 'manual')) {
-      html += '<form class="detail-label-form" data-label-form="' + portStr + '"><label><span class="key">' +
+      html += '<form class="detail-label-form" data-label-host="' + escapeHtml(activeHost) +
+        '" data-label-form="' + portStr + '"><label><span class="key">' +
         escapeHtml(t('detail.label')) + '</span><input type="text" maxlength="80" value="' +
         escapeHtml(p.manual_label || '') + '" data-label-input></label><button type="submit" class="btn-secondary">' +
         escapeHtml(t('detail.saveLabel')) + '</button></form>';
@@ -559,11 +560,16 @@ export function configureDetail(actions) {
 
     const prevLabel = detailContent.querySelector('[data-label-input]');
     const prevForm = prevLabel && prevLabel.closest('[data-label-form]');
-    const samePort = !!(prevForm && prevForm.getAttribute('data-label-form') === String(p.port));
-    const prevDraft = samePort && prevLabel ? prevLabel.value : null;
-    const prevStart = samePort && prevLabel ? prevLabel.selectionStart : null;
-    const prevEnd = samePort && prevLabel ? prevLabel.selectionEnd : null;
-    const labelDirty = samePort && prevDraft != null && prevDraft !== (p.manual_label || '');
+    const sameTarget = !!(
+      prevForm &&
+      prevForm.getAttribute('data-label-host') === String(activeHost) &&
+      prevForm.getAttribute('data-label-form') === String(p.port)
+    );
+    const userEdited = !!(sameTarget && prevLabel && prevLabel.getAttribute('data-dirty') === 'true');
+    const prevDraft = sameTarget && prevLabel ? prevLabel.value : null;
+    const prevStart = sameTarget && prevLabel ? prevLabel.selectionStart : null;
+    const prevEnd = sameTarget && prevLabel ? prevLabel.selectionEnd : null;
+    const labelDirty = userEdited && prevDraft != null && prevDraft !== (p.manual_label || '');
 
     const active = document.activeElement;
     const inDetail = active && detailContent.contains(active);
@@ -574,7 +580,7 @@ export function configureDetail(actions) {
       else if (active.hasAttribute('data-unhide-port')) keep = 'unhide';
       else if (active.hasAttribute('data-delete-port')) keep = 'delete';
       else if (active.hasAttribute('data-copy-port')) keep = 'copy';
-      else if (active.hasAttribute('data-label-input')) keep = 'label';
+      else if (sameTarget && active.hasAttribute('data-label-input')) keep = 'label';
     }
 
     const locale = currentLocale();
@@ -631,9 +637,17 @@ export function configureDetail(actions) {
       });
     }
     const labelInput = detailContent.querySelector('[data-label-input]');
-    if (labelInput && (keep === 'label' || labelDirty) && prevDraft != null) {
-      labelInput.value = prevDraft;
-      if (keep === 'label' && prevStart != null) {
+    if (labelInput) {
+      labelInput.addEventListener('input', function () {
+        labelInput.setAttribute('data-dirty', 'true');
+      });
+      if (labelDirty && prevDraft != null) {
+        labelInput.value = prevDraft;
+        labelInput.setAttribute('data-dirty', 'true');
+        if (keep === 'label' && prevStart != null) {
+          try { labelInput.setSelectionRange(prevStart, prevEnd); } catch (e) {}
+        }
+      } else if (keep === 'label' && prevStart != null) {
         try { labelInput.setSelectionRange(prevStart, prevEnd); } catch (e) {}
       }
     }
@@ -669,6 +683,7 @@ export function configureDetail(actions) {
     S.detailShownPort = null;
     shownDetail = null;
     S.portDetailGen += 1;
+    if (wasOpen) detailContent.innerHTML = '';
     if (!skipHash && S.route.name === 'port') {
       location.hash = gridHash(hostId);
       return;
@@ -711,7 +726,7 @@ export function configureDetail(actions) {
       if (!S.hostMaps.local) S.hostMaps.local = {};
       S.hostMaps.local.data = data;
       S.hostMaps.local.error = '';
-      if (S.focusHostId === 'local' || !S.currentData) S.currentData = data;
+      S.currentData = dataForHost(S.focusHostId) || null;
     } else {
       S.currentData = data;
     }
@@ -725,7 +740,8 @@ export function configureDetail(actions) {
       await tick();
     } else if (loadPorts) {
       const refreshed = await loadPorts();
-      if (refreshed) S.currentData = hasPeers() ? (dataForHost(S.focusHostId) || refreshed) : refreshed;
+      if (hasPeers()) S.currentData = dataForHost(S.focusHostId) || null;
+      else if (refreshed) S.currentData = refreshed;
     } else if (hasPeers()) {
       await Promise.all(listedHosts().map(async function (h) {
         const res = await fetchHostOccupancy(h.id);
@@ -735,7 +751,7 @@ export function configureDetail(actions) {
           S.hostMaps[h.id].error = '';
         }
       }));
-      S.currentData = dataForHost(S.focusHostId) || data;
+      S.currentData = dataForHost(S.focusHostId) || null;
     }
     if (followup) followup();
     else render();
@@ -783,11 +799,19 @@ export function configureDetail(actions) {
   };
   window._portLightSaveLabel = function (port, label) {
     if (S.selectedHostId && S.selectedHostId !== 'local') return;
+    const rawLabel = String(label ?? '');
     return mutateDetail('/api/manual-ports/' + port, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: String(label || '').trim().slice(0, 80) }),
-    }, tick);
+      body: JSON.stringify({ label: rawLabel.trim().slice(0, 80) }),
+    }, function () {
+      const form = detailContent.querySelector('[data-label-form="' + String(port) + '"]');
+      const input = form && form.getAttribute('data-label-host') === (S.selectedHostId || 'local')
+        ? form.querySelector('[data-label-input]')
+        : null;
+      if (input && input.value === rawLabel) input.removeAttribute('data-dirty');
+      if (tick) return tick();
+    });
   };
 
   export async function addManualPort() {

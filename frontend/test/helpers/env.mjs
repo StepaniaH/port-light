@@ -187,6 +187,7 @@ function makeElement(tag) {
       node.attrs[k] = String(v);
       if (k === 'class') node.className = String(v);
       if (k === 'id') node.id = String(v);
+      if (k === 'value' && (tag === 'input' || tag === 'option' || tag === 'textarea')) node.value = String(v);
     },
     getAttribute(k) {
       return Object.prototype.hasOwnProperty.call(node.attrs, k) ? node.attrs[k] : null;

@@ -56,7 +56,7 @@ curl -s "http://127.0.0.1:2100/api/ports/suggest?count=2"
 ```
 
 - Skips anything listening, published by Docker, declared in Compose, reserved manually, or hidden.
-- When both `start` and `rule` are omitted (and the effective upper bound is `>= 1024`), suggestions and reservations default their lower bound to `1024` so privileged ports (`1–1023`) are not selected automatically. Passing an explicit `start` or a named `rule` uses the requested lower bound verbatim.
+- When both `start` and `rule` are omitted, suggestions and reservations always enforce a lower bound of `>= 1024` so privileged ports (`1–1023`) are never selected automatically. If `end` (or `PORT_RANGE_END`) is below `1024`, the server returns `400` and requires an explicit `start` or `rule`; explicit `start` and named `rule` bounds are honored verbatim.
 - `count` is capped at 64.
 - `scope=all` also excludes ports occupied or hidden on configured peers. If any peer response is unavailable, stale, locked, truncated, or incomplete, the request returns `503`. A successful response reports `"scope": "all:<reachable>/<total>"`.
 - A local failed, incomplete, or stale scan returns `503`. Peer summaries must explicitly report `scan_complete: true`; older peers must be upgraded before `scope=all` can allocate ports.
@@ -92,7 +92,7 @@ curl -s -X POST "http://127.0.0.1:2100/api/reservations" \
 - Save each returned `token`: the server stores only its hash and can reconstruct it only when you retry or recover with the same `Idempotency-Key`. Release a reserved port with `DELETE /api/reservations/{port}` and `X-Reservation-Token: <token>`. Manual entries use the manual-port API.
 - `ttl` (60–604800 seconds) creates expiring leases that disappear automatically once expired; omit `ttl` (or set `null`) for a permanent reservation (`"expires_at": null`).
 - `require_count=true` (the default on `POST /api/reservations`, and always used by the CLI) makes allocation all-or-none: if fewer than `count` ports fit, nothing is reserved.
-- When both `start` and `rule` are omitted (and the effective upper bound is `>= 1024`), reservations default their lower bound to `1024`; explicit `start` or a named `rule` uses the requested lower bound verbatim.
+- When both `start` and `rule` are omitted, reservations always enforce a lower bound of `>= 1024` (returning `400` if `end` or `PORT_RANGE_END` is `< 1024`); explicit `start` or a named `rule` uses the requested lower bound verbatim.
 - `scope` controls which hosts are checked. Even with `scope=all`, reservations are saved only on the instance receiving the request; peer data is used as an observation, so independent hubs can select the same port.
 - Allocation coordinates this Port-Light process only. It does not bind OS sockets; another process can still claim a port after a scan.
 

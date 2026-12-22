@@ -1,30 +1,30 @@
 /* Port-Light frontend */
 
-import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=134';
-import { errorText, escapeHtml, t } from './text.js?v=134';
-import { moveChipFocus, trapTab } from './a11y.js?v=134';
+import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=135';
+import { errorText, escapeHtml, t } from './text.js?v=135';
+import { moveChipFocus, trapTab } from './a11y.js?v=135';
 import {
   grid, hostBoards, hostSwitcher, summary,
   detailPanel, detailBackdrop,
   searchInput, rangeStartInput, rangeEndInput,
   sortSelect, unhideBtn,
   syncHeaderHeight, markRefreshed, setSyncError,
-} from './dom.js?v=134';
-import { openModal, closeModals, modalOpen } from './modal.js?v=134';
-import { applyRoute as updateRoute } from './router.js?v=134';
-import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=134';
-import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=134';
-import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash } from './hosts.js?v=134';
-import { refreshFleet } from './fleet.js?v=134';
-import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=134';
-import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=134';
-import { mountManagementPage } from './management.js?v=134';
-import { mountActionMenu } from './action-menu.js?v=134';
-import { mountDoctorPage } from './doctor.js?v=134';
-import { renderUiLinks } from './ui-links.js?v=134';
-import { mountWorkspacePage } from './workspace.js?v=134';
-import { observeSelects, enhanceSelects } from './select.js?v=134';
-import { syncSupporterHeader } from './supporter-header.js?v=134';
+} from './dom.js?v=135';
+import { openModal, closeModals, modalOpen } from './modal.js?v=135';
+import { applyRoute as updateRoute } from './router.js?v=135';
+import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=135';
+import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=135';
+import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash } from './hosts.js?v=135';
+import { refreshFleet } from './fleet.js?v=135';
+import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=135';
+import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=135';
+import { mountManagementPage } from './management.js?v=135';
+import { mountActionMenu } from './action-menu.js?v=135';
+import { mountDoctorPage } from './doctor.js?v=135';
+import { renderUiLinks } from './ui-links.js?v=135';
+import { mountWorkspacePage } from './workspace.js?v=135';
+import { observeSelects, enhanceSelects } from './select.js?v=135';
+import { syncSupporterHeader } from './supporter-header.js?v=135';
 
 (function () {
   'use strict';
@@ -140,9 +140,7 @@ import { syncSupporterHeader } from './supporter-header.js?v=134';
     if (generation !== loadGeneration) return null;
     const localResult = results.find(function (result) { return result && result.id === 'local'; });
     if (localResult && !localResult.stale) setSyncError(!localResult.ok);
-    const focused = dataForHost(S.focusHostId);
-    if (focused) S.currentData = focused;
-    else if (S.hostMaps.local && S.hostMaps.local.data) S.currentData = S.hostMaps.local.data;
+    S.currentData = dataForHost(S.focusHostId) || null;
     return S.currentData;
   }
 
@@ -204,8 +202,8 @@ import { syncSupporterHeader } from './supporter-header.js?v=134';
       if (!result || result.stale) return;
       await updateHostHealth(hostId);
       S.occupancyKey = occupancyFingerprint();
-      if (hostId === S.focusHostId && S.hostMaps[hostId].data) {
-        S.currentData = S.hostMaps[hostId].data;
+      if (hostId === S.focusHostId) {
+        S.currentData = dataForHost(S.focusHostId) || null;
       }
       if (hostId === 'local') setSyncError(!!S.hostMaps[hostId].error);
       if (!S.hostMaps[hostId].error) markRefreshed();
@@ -229,16 +227,16 @@ import { syncSupporterHeader } from './supporter-header.js?v=134';
         if (!data) return;
         if (data === S.currentData && S.occupancyKey) return;
         S.currentData = data;
-      } else if (data) {
-        S.currentData = dataForHost(S.focusHostId) || data;
-      } else if (!S.currentData) {
-        return;
+      } else {
+        S.currentData = dataForHost(S.focusHostId) || null;
       }
-      const lockedNow = !!(S.currentData && S.currentData.summary && S.currentData.summary.hidden_locked);
-      if (lockedNow !== S.lastHiddenLocked) {
-        S.lastHiddenLocked = lockedNow;
-        Object.keys(S.lockedHitCache).forEach(function (k) { delete S.lockedHitCache[k]; });
-        Object.keys(S.lockedHitInflight).forEach(function (k) { delete S.lockedHitInflight[k]; });
+      if (S.currentData) {
+        const lockedNow = !!(S.currentData.summary && S.currentData.summary.hidden_locked);
+        if (lockedNow !== S.lastHiddenLocked) {
+          S.lastHiddenLocked = lockedNow;
+          Object.keys(S.lockedHitCache).forEach(function (k) { delete S.lockedHitCache[k]; });
+          Object.keys(S.lockedHitInflight).forEach(function (k) { delete S.lockedHitInflight[k]; });
+        }
       }
       const key = occupancyFingerprint();
       if (key !== S.occupancyKey) {
@@ -311,7 +309,7 @@ import { syncSupporterHeader } from './supporter-header.js?v=134';
       if (S.route.name === 'workspace') workspacePage.open(S.route);
       enhanceSelects(document);
       syncHiddenButton();
-      if (S.currentData) render();
+      if (S.currentData || hasPeers()) render();
       syncHeaderHeight();
     },
   });

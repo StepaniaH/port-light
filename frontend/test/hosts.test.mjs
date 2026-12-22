@@ -12,7 +12,7 @@ const entrySrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
 const version = entrySrc.match(/\?v=(\d+)/);
 const V = version ? 'v=' + version[1] : '';
 
-const { displayedHosts, occupancyUrl, portApiUrl, portHash, occupancyFingerprint, usesFocusedHostView } = await import('../js/hosts.js?' + V);
+const { dataForHost, displayedHosts, occupancyUrl, portApiUrl, portHash, occupancyFingerprint, usesFocusedHostView } = await import('../js/hosts.js?' + V);
 const { S } = await import('../js/state.js?' + V);
 
 function withState(patch, fn) {
@@ -146,5 +146,34 @@ test('tabs layout fingerprint reflects background peer changes for the open deta
   } finally {
     S.hostMaps = savedMaps;
     S.selectedPort = savedPort;
+  }
+});
+
+test('dataForHost never falls back to S.currentData in multi-host mode', () => {
+  const savedMaps = S.hostMaps;
+  const savedCurrent = S.currentData;
+  const peerData = { ports: [{ port: 8080, status: 'configured', manual_label: 'REMOTE-ONLY' }], summary: { scan_complete: true, configured: 1 } };
+  const localData = { ports: [{ port: 8080, status: 'configured', manual_label: 'LOCAL-ONLY' }], summary: { scan_complete: true, configured: 1 } };
+  try {
+    withPeers(() => {
+      S.hostMaps = { [PEER]: { data: peerData } };
+      S.currentData = peerData;
+      assert.equal(dataForHost(PEER), peerData);
+      assert.equal(dataForHost('local'), null, 'unloaded local must not inherit peer S.currentData');
+      assert.equal(dataForHost(), null, 'omitted hostId defaults to unloaded local and must return null');
+
+      S.hostMaps.local = { data: localData };
+      assert.equal(dataForHost('local'), localData);
+    });
+
+    // Single-host mode (no peers) still falls back to S.currentData for local only.
+    S.hostMaps = {};
+    S.currentData = localData;
+    assert.equal(dataForHost('local'), localData);
+    assert.equal(dataForHost(), localData);
+    assert.equal(dataForHost(PEER), null);
+  } finally {
+    S.hostMaps = savedMaps;
+    S.currentData = savedCurrent;
   }
 });

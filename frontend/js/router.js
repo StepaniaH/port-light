@@ -1,10 +1,10 @@
 /* Hash router: #/, #/settings/:panel(/:analysisSection), #/port/:n, #/h/:host(/port/:n). */
 
-import { S, SETTINGS_PANELS } from './state.js?v=134';
-import { settingsBtn, appEl, syncHeaderHeight } from './dom.js?v=134';
-import { hostById, hasPeers, usesFocusedHostView } from './hosts.js?v=134';
-import { applyPendingGridFocus, syncAddButton } from './grid.js?v=134';
-import { closeDetail, showPortDetail } from './detail.js?v=134';
+import { S, SETTINGS_PANELS } from './state.js?v=135';
+import { settingsBtn, appEl, syncHeaderHeight } from './dom.js?v=135';
+import { hostById, hasPeers, usesFocusedHostView } from './hosts.js?v=135';
+import { applyPendingGridFocus, syncAddButton } from './grid.js?v=135';
+import { closeDetail, showPortDetail } from './detail.js?v=135';
 
 
   export function parseHash(hash) {

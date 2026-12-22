@@ -451,14 +451,14 @@
   --border: #93a1a1;
   --text: #073642;
   --text-dim: #50656c;
-  --used: #268bd2;
-  --configured: #b58900;
-  --free: #859900;
-  --accent: #268bd2;
-  --conflict: #cb4b16;
-  --access: #6c71c4;
+  --used: #145785;
+  --configured: #694e00;
+  --free: #4c5900;
+  --accent: #145785;
+  --conflict: #8e330d;
+  --access: #484c96;
   --hidden: #93a1a1;
-  --danger: #dc322f;
+  --danger: #9e1c1a;
   --overlay: rgba(101, 123, 131, 0.38);
   --toast-bg: #eee8d5;
   --shadow: 0 12px 32px rgba(0, 43, 54, 0.1);
@@ -534,15 +534,15 @@
   --card-hover: #2a273f;
   --border: #403d52;
   --text: #e0def4;
-  --text-dim: #908caa;
+  --text-dim: #9692b0;
   --used: #9ccfd8;
   --configured: #f6c177;
-  --free: #6e9ca7;
+  --free: #7ab8a8;
   --accent: #c4a7e7;
   --conflict: #ebbcba;
   --access: #c4a7e7;
   --hidden: #6e6a86;
-  --danger: #eb6f92;
+  --danger: #f389a6;
   --overlay: rgba(25, 23, 36, 0.62);
   --toast-bg: #26233a;
   --shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
@@ -2319,7 +2319,7 @@ a:focus-visible,
   --preview-bg: #002b36; --preview-used: #268bd2; --preview-cfg: #b58900; --preview-free: #859900;
 }
 .theme-swatch[data-theme-preview="solarized-light"] {
-  --preview-bg: #fdf6e3; --preview-used: #268bd2; --preview-cfg: #b58900; --preview-free: #859900;
+  --preview-bg: #fdf6e3; --preview-used: #145785; --preview-cfg: #694e00; --preview-free: #4c5900;
 }
 .theme-swatch[data-theme-preview="everforest"] {
   --preview-bg: #2d353b; --preview-used: #7fbbb3; --preview-cfg: #dbbc7f; --preview-free: #a7c080;
@@ -2328,7 +2328,7 @@ a:focus-visible,
   --preview-bg: #f3ead3; --preview-used: #28625d; --preview-cfg: #715400; --preview-free: #4a5f24;
 }
 .theme-swatch[data-theme-preview="rose-pine"] {
-  --preview-bg: #191724; --preview-used: #9ccfd8; --preview-cfg: #f6c177; --preview-free: #6e9ca7;
+  --preview-bg: #191724; --preview-used: #9ccfd8; --preview-cfg: #f6c177; --preview-free: #7ab8a8;
 }
 .theme-swatch[data-theme-preview="rose-pine-light"] {
   --preview-bg: #faf4ed; --preview-used: #27667f; --preview-cfg: #815600; --preview-free: #396b54;

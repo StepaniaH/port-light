@@ -101,27 +101,34 @@ test('new light palettes keep text, tinted status labels, and primary buttons re
   }
 });
 
-test('success token tracks --free, solarized light text and rose-pine dark --free pass AA contrast', () => {
+test('success token tracks --free, solarized light and rose-pine dark pass full AA contrast', () => {
   const rootTokens = tokens(':root,\n[data-mode="dark"]');
   assert.equal(rootTokens['--success'], 'var(--free)');
   const lightTokens = tokens('[data-mode="light"]');
   assert.equal(lightTokens['--success'], undefined, 'light mode inherits --success: var(--free)');
 
-  const solarizedLight = tokens('[data-palette="solarized"][data-mode="light"]');
-  for (const background of ['bg', 'elevated', 'card', 'card-hover']) {
-    for (const foreground of ['text', 'text-dim']) {
-      assert.ok(
-        contrast(rgb(solarizedLight['--' + foreground]), rgb(solarizedLight['--' + background])) >= 4.5,
-        `solarized/light: ${foreground} on ${background}`,
-      );
+  for (const [family, mode] of [['solarized', 'light'], ['rose-pine', 'dark']]) {
+    const colors = tokens(`[data-palette="${family}"][data-mode="${mode}"]`);
+    for (const background of ['bg', 'elevated', 'card', 'card-hover']) {
+      for (const foreground of ['text', 'text-dim']) {
+        assert.ok(
+          contrast(rgb(colors['--' + foreground]), rgb(colors['--' + background])) >= 4.5,
+          `${family}/${mode}: ${foreground} on ${background}`,
+        );
+      }
     }
-  }
-
-  const rosePineDark = tokens('[data-palette="rose-pine"][data-mode="dark"]');
-  for (const background of ['bg', 'elevated', 'card', 'card-hover']) {
+    for (const key of ['used', 'configured', 'free', 'accent', 'conflict', 'access', 'danger']) {
+      const foreground = rgb(colors['--' + key]);
+      for (const background of ['bg', 'elevated', 'card']) {
+        const bgRgb = rgb(colors['--' + background]);
+        assert.ok(contrast(foreground, bgRgb) >= 4.5, `${family}/${mode}: ${key} on ${background}`);
+        const tinted = bgRgb.map((value, i) => value * 0.84 + foreground[i] * 0.16);
+        assert.ok(contrast(foreground, tinted) >= 4.5, `${family}/${mode}: ${key} on tinted ${background}`);
+      }
+    }
     assert.ok(
-      contrast(rgb(rosePineDark['--free']), rgb(rosePineDark['--' + background])) >= 4.5,
-      `rose-pine/dark: free on ${background}`,
+      contrast(rgb(colors['--btn-on-accent']), rgb(colors['--accent'])) >= 4.5,
+      `${family}/${mode}: primary button text`,
     );
   }
 });

@@ -1,8 +1,8 @@
 /* Host catalog, occupancy selectors, and route URLs. */
 
-import { S } from './state.js?v=134';
-import { t } from './text.js?v=134';
-import { usesFocusedFleet } from './fleet.js?v=134';
+import { S } from './state.js?v=135';
+import { t } from './text.js?v=135';
+import { usesFocusedFleet } from './fleet.js?v=135';
 
   export function hasPeers() {
     return !!(S.hostCatalog.peers && S.hostCatalog.peers.length);
@@ -51,11 +51,15 @@ import { usesFocusedFleet } from './fleet.js?v=134';
     return '#/h/' + hostId + '/port/' + port;
   }
   export function dataForHost(hostId) {
-    if (!hostId || hostId === 'local') {
-      if (S.hostMaps.local && S.hostMaps.local.data) return S.hostMaps.local.data;
-      return S.currentData;
+    const targetId = hostId || 'local';
+    if (hasPeers()) {
+      return (S.hostMaps[targetId] && S.hostMaps[targetId].data) || null;
     }
-    return S.hostMaps[hostId] && S.hostMaps[hostId].data;
+    if (targetId === 'local') {
+      if (S.hostMaps.local && S.hostMaps.local.data) return S.hostMaps.local.data;
+      return S.currentData || null;
+    }
+    return (S.hostMaps[targetId] && S.hostMaps[targetId].data) || null;
   }
   function detailPeerSlice(hostId, portNum) {
     const m = S.hostMaps[hostId];

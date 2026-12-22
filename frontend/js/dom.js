@@ -1,6 +1,6 @@
 /* Shared DOM references and sticky-header / sync-banner utilities. */
 
-import { t } from './text.js?v=134';
+import { t } from './text.js?v=135';
 
 function byId(id) {
   return document.getElementById(id);

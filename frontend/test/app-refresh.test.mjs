@@ -380,3 +380,26 @@ test('startApp fetches meta, settings, hosts, and initial i18n concurrently in d
   await settle();
   assert.deepEqual(order, ['samples', 'supporter', 'settings:ja', 'i18n:ja', 'applyDom', 'supporter', 'route', 'refresh']);
 });
+
+test('multi-host loadPorts and tick never assign local data to S.currentData when focused peer is unavailable and still render', async () => {
+  let renderCalls = 0;
+  let SRef;
+  const localData = { ports: [{ port: 8080, status: 'configured', manual_label: 'LOCAL' }], summary: { hidden_locked: false } };
+  const { S, app } = createApp(
+    async id => (id === 'local' ? { ok: true, data: localData } : { ok: false }),
+    {
+      occupancyFingerprint: () => JSON.stringify({
+        local: !!SRef.hostMaps.local?.data,
+        peer1Err: SRef.hostMaps.peer1?.error || '',
+      }),
+      render() { renderCalls += 1; },
+    },
+  );
+  SRef = S;
+  S.focusHostId = 'peer1';
+  S.currentData = null;
+
+  await app.tick();
+  assert.equal(S.currentData, null, 'focused peer1 failed, so S.currentData must remain null rather than falling back to local');
+  assert.ok(renderCalls >= 1, 'progressive/post-sweep render still runs when focused host has no data');
+});

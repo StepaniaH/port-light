@@ -1,15 +1,15 @@
 /* Grid view: summary bar, host columns, occupancy cells, filters/sort/search. */
 
-import { groupPorts, portRuns } from './port-groups.js?v=134';
-import { S } from './state.js?v=134';
-import { t, tx, collate, escapeHtml, safeHref } from './text.js?v=134';
-import { KIND_MATCHERS } from './kinds.js?v=134';
-import { isLease } from './leases.js?v=134';
-import { cardBindAddresses, summarizeBindAddresses } from './bind-addresses.js?v=134';
-import { scanWarningMarkup, scanWarningState, wireScanWarnings } from './scan-warning.js?v=134';
-import { appEl, grid, hostBoards, hostSwitcher, summary, detailPanel, searchInput, unhideBtn, syncHeaderHeight } from './dom.js?v=134';
-import { hasPeers, listedHosts, displayedHosts, usesFocusedHostView, hostById, hostName, dataForHost, portApiUrl } from './hosts.js?v=134';
-import { api } from './api.js?v=134';
+import { groupPorts, portRuns } from './port-groups.js?v=135';
+import { S } from './state.js?v=135';
+import { t, tx, collate, escapeHtml, safeHref } from './text.js?v=135';
+import { KIND_MATCHERS } from './kinds.js?v=135';
+import { isLease } from './leases.js?v=135';
+import { cardBindAddresses, summarizeBindAddresses } from './bind-addresses.js?v=135';
+import { scanWarningMarkup, scanWarningState, wireScanWarnings } from './scan-warning.js?v=135';
+import { appEl, grid, hostBoards, hostSwitcher, summary, detailPanel, searchInput, unhideBtn, syncHeaderHeight } from './dom.js?v=135';
+import { hasPeers, listedHosts, displayedHosts, usesFocusedHostView, hostById, hostName, dataForHost, portApiUrl } from './hosts.js?v=135';
+import { api } from './api.js?v=135';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 function safeStatus(status) {
@@ -258,10 +258,10 @@ const boardSizeObserver = typeof ResizeObserver === 'undefined' ? null : new Res
         category: body.category,
         is_access_port: body.is_access_port,
       };
-      if (S.currentData && S.searchPortNum !== null && !S.knownRenderFrame) {
+      if ((S.currentData || hasPeers()) && S.searchPortNum !== null && !S.knownRenderFrame) {
         S.knownRenderFrame = requestAnimationFrame(function () {
           S.knownRenderFrame = 0;
-          if (S.currentData && S.searchPortNum !== null) render();
+          if ((S.currentData || hasPeers()) && S.searchPortNum !== null) render();
         });
       }
     }).catch(function () {
@@ -471,7 +471,18 @@ const boardSizeObserver = typeof ResizeObserver === 'undefined' ? null : new Res
   }
 
   export function renderSummary(s) {
-    s = s || {};
+    if (!s) {
+      let html = '';
+      if (hasPeers()) {
+        html += '<span class="legend-host">' + escapeHtml(t('hosts.legendHost', { name: hostName(S.focusHostId) })) + '</span>';
+        const map = S.hostMaps[S.focusHostId];
+        if (!map || !map.error) {
+          html += '<span class="stat is-static">' + escapeHtml(t('hosts.loading')) + '</span>';
+        }
+      }
+      summary.innerHTML = html;
+      return;
+    }
     const warnings = scanWarningState(summary);
     function toggle(active, attrs, dot, n, label) {
       return '<button type="button" class="stat' + (active ? ' active' : '') + '" ' + attrs +
@@ -772,12 +783,8 @@ const boardSizeObserver = typeof ResizeObserver === 'undefined' ? null : new Res
       }
       renderHostBoards();
       const focused = dataForHost(S.focusHostId);
-      if (focused && focused.summary) {
-        S.currentData = focused;
-        renderSummary(focused.summary);
-      } else if (S.currentData && S.currentData.summary) {
-        renderSummary(S.currentData.summary);
-      }
+      S.currentData = focused || null;
+      renderSummary(focused ? focused.summary : null);
     } else {
       grid.hidden = false;
       grid.classList.remove('hidden');
