@@ -356,6 +356,7 @@ test('startApp fetches meta, settings, hosts, and initial i18n concurrently in d
     fetchSettings: () => deferred('settings'),
     fetchHosts: () => deferred('hosts'),
     applyServerSettings(doc) { order.push('settings:' + doc.values.locale); S.settings.locale = doc.values.locale; },
+    reconcileHostCatalog(catalog) { S.hostCatalog = catalog; },
     hostById: () => ({ id: 'local' }),
     renderUiLinks() {},
     syncSupporterHeader() { order.push('supporter'); },
@@ -402,4 +403,31 @@ test('multi-host loadPorts and tick never assign local data to S.currentData whe
   await app.tick();
   assert.equal(S.currentData, null, 'focused peer1 failed, so S.currentData must remain null rather than falling back to local');
   assert.ok(renderCalls >= 1, 'progressive/post-sweep render still runs when focused host has no data');
+});
+
+test('single-host loadPorts and tick keep S.hostMaps.local synchronized with S.currentData on success and error', async () => {
+  let mode = 'ok';
+  const freshLocal = {
+    ports: [{ port: 8080, status: 'configured', manual_label: 'FRESH-LOCAL' }],
+    summary: { scan_complete: true, hidden_locked: false },
+  };
+  const oldLocal = {
+    ports: [{ port: 8080, status: 'configured', manual_label: 'LOCAL-ONLY' }],
+    summary: { scan_complete: true, hidden_locked: false },
+  };
+  const { S, app } = createApp(
+    async () => (mode === 'ok' ? { ok: true, data: freshLocal } : { ok: false }),
+    { hasPeers: () => false },
+  );
+  S.hostMaps = { local: { data: oldLocal, error: 'down' } };
+  S.currentData = oldLocal;
+
+  await app.tick();
+  assert.equal(S.currentData, freshLocal);
+  assert.equal(S.hostMaps.local.data, freshLocal, 'single-host tick must also update S.hostMaps.local.data');
+  assert.equal(S.hostMaps.local.error, '', 'single-host tick must clear S.hostMaps.local.error on success');
+
+  mode = 'fail';
+  await app.tick();
+  assert.equal(S.hostMaps.local.error, 'down', 'single-host failure must record S.hostMaps.local.error = down');
 });

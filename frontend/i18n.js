@@ -4,7 +4,7 @@
   'use strict';
 
   var SUPPORTED = ['en', 'fr', 'de', 'es', 'zh-CN', 'zh-TW', 'ja'];
-  var CACHE_BUST = '135';
+  var CACHE_BUST = '136';
   var cache = {};
   var inflight = {};
   var dict = {};

@@ -1,30 +1,30 @@
 /* Port-Light frontend */
 
-import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=135';
-import { errorText, escapeHtml, t } from './text.js?v=135';
-import { moveChipFocus, trapTab } from './a11y.js?v=135';
+import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=136';
+import { errorText, escapeHtml, t } from './text.js?v=136';
+import { moveChipFocus, trapTab } from './a11y.js?v=136';
 import {
   grid, hostBoards, hostSwitcher, summary,
   detailPanel, detailBackdrop,
   searchInput, rangeStartInput, rangeEndInput,
   sortSelect, unhideBtn,
   syncHeaderHeight, markRefreshed, setSyncError,
-} from './dom.js?v=135';
-import { openModal, closeModals, modalOpen } from './modal.js?v=135';
-import { applyRoute as updateRoute } from './router.js?v=135';
-import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=135';
-import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=135';
-import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash } from './hosts.js?v=135';
-import { refreshFleet } from './fleet.js?v=135';
-import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=135';
-import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=135';
-import { mountManagementPage } from './management.js?v=135';
-import { mountActionMenu } from './action-menu.js?v=135';
-import { mountDoctorPage } from './doctor.js?v=135';
-import { renderUiLinks } from './ui-links.js?v=135';
-import { mountWorkspacePage } from './workspace.js?v=135';
-import { observeSelects, enhanceSelects } from './select.js?v=135';
-import { syncSupporterHeader } from './supporter-header.js?v=135';
+} from './dom.js?v=136';
+import { openModal, closeModals, modalOpen } from './modal.js?v=136';
+import { applyRoute as updateRoute } from './router.js?v=136';
+import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=136';
+import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=136';
+import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash, reconcileHostCatalog } from './hosts.js?v=136';
+import { refreshFleet } from './fleet.js?v=136';
+import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=136';
+import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=136';
+import { mountManagementPage } from './management.js?v=136';
+import { mountActionMenu } from './action-menu.js?v=136';
+import { mountDoctorPage } from './doctor.js?v=136';
+import { renderUiLinks } from './ui-links.js?v=136';
+import { mountWorkspacePage } from './workspace.js?v=136';
+import { observeSelects, enhanceSelects } from './select.js?v=136';
+import { syncSupporterHeader } from './supporter-header.js?v=136';
 
 (function () {
   'use strict';
@@ -162,17 +162,22 @@ import { syncSupporterHeader } from './supporter-header.js?v=135';
       ]);
       if (generation !== loadGeneration || !result || result.stale) return null;
       setSyncError(!result.ok);
-      const data = result.ok ? (result.data || (result.unchanged ? S.currentData : null)) : null;
+      const data = result.ok ? (result.data || (result.unchanged ? dataForHost('local') : null)) : null;
       let health = initialHealth;
       if (!eagerHealth && (!result.ok || !result.unchanged || summaryNeedsHealth(data))) {
         health = await fetchHostHealth('local');
         if (generation !== loadGeneration) return null;
       }
+      if (!S.hostMaps.local) S.hostMaps.local = {};
       if (health) {
-        if (!S.hostMaps.local) S.hostMaps.local = {};
         S.hostMaps.local.scanners = health.scanners || {};
       }
-      if (!result.ok) return null;
+      if (!result.ok) {
+        S.hostMaps.local.error = result.auth ? 'auth' : 'down';
+        return null;
+      }
+      if (data) S.hostMaps.local.data = data;
+      S.hostMaps.local.error = '';
       markRefreshed();
       return data;
     } finally {
@@ -222,9 +227,15 @@ import { syncSupporterHeader } from './supporter-header.js?v=135';
       if (S.showHidden !== wantHidden) return;
       if (!hasPeers()) {
         if (S.hostMaps.local && S.hostMaps.local.scanners && typeof renderScanners === 'function') {
-          renderScanners(S.hostMaps.local.scanners, null, data || S.currentData);
+          renderScanners(S.hostMaps.local.scanners, null, data || dataForHost('local'));
         }
-        if (!data) return;
+        if (!data) {
+          if (!dataForHost('local')) render();
+          return;
+        }
+        if (!S.hostMaps.local) S.hostMaps.local = {};
+        S.hostMaps.local.data = data;
+        S.hostMaps.local.error = '';
         if (data === S.currentData && S.occupancyKey) return;
         S.currentData = data;
       } else {
@@ -879,7 +890,7 @@ import { syncSupporterHeader } from './supporter-header.js?v=135';
         if (footerVer && S.meta.version) footerVer.textContent = 'v' + S.meta.version;
         syncSupporterHeader();
         if (doc) applyServerSettings(doc);
-        if (catalog) S.hostCatalog = catalog;
+        if (catalog) reconcileHostCatalog(catalog);
         if (!hostById(S.focusHostId)) S.focusHostId = 'local';
         return window.PortLightI18n
           ? PortLightI18n.load(S.settings.locale || 'auto')

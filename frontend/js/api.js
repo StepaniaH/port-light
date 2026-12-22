@@ -1,7 +1,7 @@
 /* HTTP requests and conditional occupancy fetches. */
 
-import { S } from './state.js?v=135';
-import { occupancyUrl } from './hosts.js?v=135';
+import { S } from './state.js?v=136';
+import { occupancyUrl, stampHostProvenance, registerHostRequestPruner } from './hosts.js?v=136';
 
   export function apiHeaders(extra) {
     const headers = Object.assign({}, extra || {});
@@ -42,6 +42,24 @@ import { occupancyUrl } from './hosts.js?v=135';
   const occupancyRequests = new Map();
   const isolatedControllers = new Map();
 
+  export function pruneHostRequests(allowedIds, opts) {
+    const allowed = allowedIds instanceof Set ? allowedIds : new Set(allowedIds || []);
+    const resetLocal = !!(opts && opts.resetLocal);
+    for (const [key, req] of Array.from(occupancyRequests.entries())) {
+      if (!allowed.has(key) || (resetLocal && key === 'local')) {
+        try { req.controller.abort(); } catch (e) {}
+        occupancyRequests.delete(key);
+      }
+    }
+    for (const [key, controller] of Array.from(isolatedControllers.entries())) {
+      if (!allowed.has(key) || (resetLocal && key === 'local')) {
+        try { controller.abort(); } catch (e) {}
+        isolatedControllers.delete(key);
+      }
+    }
+  }
+  registerHostRequestPruner(pruneHostRequests);
+
   async function fetchOccupancy(url, key, opts) {
     const isolated = !!(opts && opts.isolated);
     const previous = occupancyRequests.get(key);
@@ -65,7 +83,11 @@ import { occupancyUrl } from './hosts.js?v=135';
         headers['If-None-Match'] = previous.etag;
       }
       const res = await api(url, { signal: controller.signal, headers });
+      if (controller.signal.aborted || (!isolated && occupancyRequests.get(key) !== request)) {
+        return { ok: false, stale: true };
+      }
       if (res.status === 304) {
+        if (request.data) stampHostProvenance(request.data, key);
         return { ok: true, unchanged: true, data: request.data };
       }
       if (res.status === 502) {
@@ -74,6 +96,10 @@ import { occupancyUrl } from './hosts.js?v=135';
       }
       if (!res.ok) return { ok: false };
       const data = await res.json();
+      if (controller.signal.aborted || (!isolated && occupancyRequests.get(key) !== request)) {
+        return { ok: false, stale: true };
+      }
+      stampHostProvenance(data, key);
       request.data = data;
       if (!isolated) request.etag = res.headers.get('etag') || '';
       return { ok: true, data };

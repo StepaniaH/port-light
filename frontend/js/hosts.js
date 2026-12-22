@@ -1,9 +1,40 @@
 /* Host catalog, occupancy selectors, and route URLs. */
 
-import { S } from './state.js?v=135';
-import { t } from './text.js?v=135';
-import { usesFocusedFleet } from './fleet.js?v=135';
+import { S } from './state.js?v=136';
+import { t } from './text.js?v=136';
+import { usesFocusedFleet } from './fleet.js?v=136';
 
+  let hostRequestPruner = null;
+  export function registerHostRequestPruner(fn) {
+    hostRequestPruner = typeof fn === 'function' ? fn : null;
+  }
+  export function stampHostProvenance(payload, hostId) {
+    if (!payload || typeof payload !== 'object') return payload;
+    const owner = hostId || 'local';
+    if (Object.isExtensible(payload)) {
+      Object.defineProperty(payload, '_hostId', {
+        value: owner,
+        configurable: true,
+        enumerable: false,
+      });
+    }
+    if (Array.isArray(payload.ports)) {
+      for (let i = 0; i < payload.ports.length; i++) {
+        const row = payload.ports[i];
+        if (row && typeof row === 'object' && Object.isExtensible(row)) {
+          Object.defineProperty(row, '_hostId', {
+            value: owner,
+            configurable: true,
+            enumerable: false,
+          });
+        }
+      }
+    }
+    return payload;
+  }
+  function isForHost(obj, id) {
+    return !!(obj && (!obj._hostId || obj._hostId === id));
+  }
   export function hasPeers() {
     return !!(S.hostCatalog.peers && S.hostCatalog.peers.length);
   }
@@ -53,13 +84,74 @@ import { usesFocusedFleet } from './fleet.js?v=135';
   export function dataForHost(hostId) {
     const targetId = hostId || 'local';
     if (hasPeers()) {
-      return (S.hostMaps[targetId] && S.hostMaps[targetId].data) || null;
+      return (S.hostMaps[targetId] && isForHost(S.hostMaps[targetId].data, targetId))
+        ? S.hostMaps[targetId].data
+        : null;
     }
-    if (targetId === 'local') {
-      if (S.hostMaps.local && S.hostMaps.local.data) return S.hostMaps.local.data;
-      return S.currentData || null;
+    if (targetId !== 'local') return null;
+    if (isForHost(S.currentData, 'local')) return S.currentData;
+    if (S.hostMaps.local && isForHost(S.hostMaps.local.data, 'local')) return S.hostMaps.local.data;
+    return null;
+  }
+  export function reconcileHostCatalog(nextCatalog) {
+    const prevCatalog = S.hostCatalog || {};
+    const catalog = nextCatalog && typeof nextCatalog === 'object'
+      ? {
+        local: nextCatalog.local || prevCatalog.local || { id: 'local', name: '', description: '', local: true },
+        peers: Array.isArray(nextCatalog.peers) ? nextCatalog.peers : [],
+        readonly: !!nextCatalog.readonly,
+        max_peers: Number(nextCatalog.max_peers) || Number(prevCatalog.max_peers) || 32,
+      }
+      : { local: { id: 'local', name: '', description: '', local: true }, peers: [], readonly: false, max_peers: 32 };
+    const hadPeers = hasPeers();
+    const prevFocus = S.focusHostId || 'local';
+    S.hostCatalog = catalog;
+    const nowHasPeers = hasPeers();
+    const allowedIds = new Set(['local'].concat((catalog.peers || []).map(function (p) { return p && p.id; }).filter(Boolean)));
+    if (S.hostMaps) {
+      Object.keys(S.hostMaps).forEach(function (id) {
+        if (!allowedIds.has(id)) delete S.hostMaps[id];
+      });
     }
-    return (S.hostMaps[targetId] && S.hostMaps[targetId].data) || null;
+    if (S.hostRetrying) {
+      Object.keys(S.hostRetrying).forEach(function (id) {
+        if (!allowedIds.has(id)) delete S.hostRetrying[id];
+      });
+    }
+    if (S.lockedHitCache) {
+      Object.keys(S.lockedHitCache).forEach(function (key) {
+        const hostPrefix = key.split(':')[0];
+        if (!allowedIds.has(hostPrefix)) delete S.lockedHitCache[key];
+      });
+    }
+    if (S.lockedHitInflight) {
+      Object.keys(S.lockedHitInflight).forEach(function (key) {
+        const hostPrefix = key.split(':')[0];
+        if (!allowedIds.has(hostPrefix)) delete S.lockedHitInflight[key];
+      });
+    }
+    if (hostRequestPruner) {
+      hostRequestPruner(allowedIds, { resetLocal: hadPeers !== nowHasPeers });
+    }
+    if (!allowedIds.has(S.focusHostId)) {
+      S.focusHostId = 'local';
+    }
+    if (!allowedIds.has(S.selectedHostId)) {
+      S.selectedHostId = 'local';
+      S.selectedPort = null;
+      S.detailShownPort = null;
+      S.portDetailGen = (S.portDetailGen || 0) + 1;
+    }
+    if (
+      hadPeers ||
+      prevFocus !== S.focusHostId ||
+      (S.currentData && S.currentData._hostId && S.currentData._hostId !== (S.focusHostId || 'local'))
+    ) {
+      S.currentData = null;
+    }
+    S.currentData = dataForHost(S.focusHostId) || null;
+    S.occupancyKey = '';
+    return catalog;
   }
   function detailPeerSlice(hostId, portNum) {
     const m = S.hostMaps[hostId];
@@ -88,8 +180,9 @@ import { usesFocusedFleet } from './fleet.js?v=135';
   }
   export function occupancyFingerprint() {
     if (!hasPeers()) {
-      if (!S.currentData) return '';
-      return JSON.stringify({ ports: S.currentData.ports, summary: S.currentData.summary });
+      const localData = dataForHost('local');
+      if (!localData) return '';
+      return JSON.stringify({ ports: localData.ports, summary: localData.summary });
     }
     const visible = displayedHosts();
     const boards = visible.map(function (h) {

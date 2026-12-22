@@ -1,10 +1,10 @@
 /* Hash router: #/, #/settings/:panel(/:analysisSection), #/port/:n, #/h/:host(/port/:n). */
 
-import { S, SETTINGS_PANELS } from './state.js?v=135';
-import { settingsBtn, appEl, syncHeaderHeight } from './dom.js?v=135';
-import { hostById, hasPeers, usesFocusedHostView } from './hosts.js?v=135';
-import { applyPendingGridFocus, syncAddButton } from './grid.js?v=135';
-import { closeDetail, showPortDetail } from './detail.js?v=135';
+import { S, SETTINGS_PANELS } from './state.js?v=136';
+import { settingsBtn, appEl, syncHeaderHeight } from './dom.js?v=136';
+import { hostById, hasPeers, usesFocusedHostView } from './hosts.js?v=136';
+import { applyPendingGridFocus, syncAddButton } from './grid.js?v=136';
+import { closeDetail, showPortDetail } from './detail.js?v=136';
 
 
   export function parseHash(hash) {
@@ -133,6 +133,6 @@ import { closeDetail, showPortDetail } from './detail.js?v=135';
       return;
     }
     closeDetail(true);
-    if (S.currentData || hasPeers()) render();
+    if (S.currentData || hasPeers() || ['settings', 'doctor', 'manage', 'workspace'].includes(prev)) render();
     applyPendingGridFocus();
   }

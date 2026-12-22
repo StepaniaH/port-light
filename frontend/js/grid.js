@@ -1,15 +1,15 @@
 /* Grid view: summary bar, host columns, occupancy cells, filters/sort/search. */
 
-import { groupPorts, portRuns } from './port-groups.js?v=135';
-import { S } from './state.js?v=135';
-import { t, tx, collate, escapeHtml, safeHref } from './text.js?v=135';
-import { KIND_MATCHERS } from './kinds.js?v=135';
-import { isLease } from './leases.js?v=135';
-import { cardBindAddresses, summarizeBindAddresses } from './bind-addresses.js?v=135';
-import { scanWarningMarkup, scanWarningState, wireScanWarnings } from './scan-warning.js?v=135';
-import { appEl, grid, hostBoards, hostSwitcher, summary, detailPanel, searchInput, unhideBtn, syncHeaderHeight } from './dom.js?v=135';
-import { hasPeers, listedHosts, displayedHosts, usesFocusedHostView, hostById, hostName, dataForHost, portApiUrl } from './hosts.js?v=135';
-import { api } from './api.js?v=135';
+import { groupPorts, portRuns } from './port-groups.js?v=136';
+import { S } from './state.js?v=136';
+import { t, tx, collate, escapeHtml, safeHref } from './text.js?v=136';
+import { KIND_MATCHERS } from './kinds.js?v=136';
+import { isLease } from './leases.js?v=136';
+import { cardBindAddresses, summarizeBindAddresses } from './bind-addresses.js?v=136';
+import { scanWarningMarkup, scanWarningState, wireScanWarnings } from './scan-warning.js?v=136';
+import { appEl, grid, hostBoards, hostSwitcher, summary, detailPanel, searchInput, unhideBtn, syncHeaderHeight } from './dom.js?v=136';
+import { hasPeers, listedHosts, displayedHosts, usesFocusedHostView, hostById, hostName, dataForHost, portApiUrl } from './hosts.js?v=136';
+import { api } from './api.js?v=136';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 function safeStatus(status) {
@@ -798,7 +798,16 @@ const boardSizeObserver = typeof ResizeObserver === 'undefined' ? null : new Res
         hostSwitcher.classList.add('hidden');
         hostSwitcher.innerHTML = '';
       }
-      if (!S.currentData) return;
+      if (!S.currentData || (S.currentData._hostId && S.currentData._hostId !== 'local')) {
+        S.currentData = dataForHost('local');
+      }
+      if (!S.currentData) {
+        renderSummary(null);
+        grid.innerHTML = '<div class="empty">' + escapeHtml(t(
+          S.hostMaps.local && S.hostMaps.local.error ? 'hosts.unreachable' : 'hosts.loading'
+        )) + '</div>';
+        return;
+      }
       renderSummary(S.currentData.summary);
       renderGrid(S.currentData.ports, grid, S.currentData, 'local');
     }

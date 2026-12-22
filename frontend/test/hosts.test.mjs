@@ -12,7 +12,7 @@ const entrySrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
 const version = entrySrc.match(/\?v=(\d+)/);
 const V = version ? 'v=' + version[1] : '';
 
-const { dataForHost, displayedHosts, occupancyUrl, portApiUrl, portHash, occupancyFingerprint, usesFocusedHostView } = await import('../js/hosts.js?' + V);
+const { dataForHost, displayedHosts, occupancyUrl, portApiUrl, portHash, occupancyFingerprint, usesFocusedHostView, stampHostProvenance, reconcileHostCatalog } = await import('../js/hosts.js?' + V);
 const { S } = await import('../js/state.js?' + V);
 
 function withState(patch, fn) {
@@ -172,6 +172,51 @@ test('dataForHost never falls back to S.currentData in multi-host mode', () => {
     assert.equal(dataForHost('local'), localData);
     assert.equal(dataForHost(), localData);
     assert.equal(dataForHost(PEER), null);
+
+    // Provenance guard: peer-stamped snapshot is NEVER returned for local even in single-host mode.
+    const stampedPeer = stampHostProvenance({
+      ports: [{ port: 8080, status: 'configured', manual_label: 'REMOTE-ONLY' }],
+      summary: { scan_complete: true, configured: 1 },
+    }, PEER);
+    S.currentData = stampedPeer;
+    S.hostMaps = { local: { data: stampedPeer } };
+    assert.equal(dataForHost('local'), null);
+    assert.equal(dataForHost(), null);
+    assert.equal(occupancyFingerprint(), '');
+
+    // Single-host mode prefers fresher local S.currentData over older S.hostMaps.local.data.
+    const fresherLocal = stampHostProvenance({
+      ports: [{ port: 8080, status: 'configured', manual_label: 'FRESH-LOCAL' }],
+      summary: { scan_complete: true, configured: 1 },
+    }, 'local');
+    S.hostMaps = { local: { data: localData } };
+    S.currentData = fresherLocal;
+    assert.equal(dataForHost('local'), fresherLocal);
+
+    // reconcileHostCatalog prunes removed peer state and resets focus/selection safely.
+    withPeers(() => {
+      S.hostMaps = { [PEER]: { data: stampedPeer }, local: { error: 'down' } };
+      S.hostRetrying = { [PEER]: true };
+      S.lockedHitCache = { [PEER + ':8080']: 'free', 'local:8080': 'locked' };
+      S.lockedHitInflight = { [PEER + ':8080']: true };
+      S.focusHostId = PEER;
+      S.selectedHostId = PEER;
+      S.selectedPort = 8080;
+      S.currentData = stampedPeer;
+      S.occupancyKey = 'old-key';
+
+      reconcileHostCatalog({ local: { id: 'local', name: 'Hub', local: true }, peers: [] });
+      assert.equal(S.hostMaps[PEER], undefined);
+      assert.equal(S.hostRetrying[PEER], undefined);
+      assert.equal(S.lockedHitCache[PEER + ':8080'], undefined);
+      assert.equal(S.lockedHitCache['local:8080'], 'locked');
+      assert.equal(S.lockedHitInflight[PEER + ':8080'], undefined);
+      assert.equal(S.focusHostId, 'local');
+      assert.equal(S.selectedHostId, 'local');
+      assert.equal(S.selectedPort, null);
+      assert.equal(S.currentData, null);
+      assert.equal(S.occupancyKey, '');
+    });
   } finally {
     S.hostMaps = savedMaps;
     S.currentData = savedCurrent;

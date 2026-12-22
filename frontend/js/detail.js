@@ -1,19 +1,19 @@
 /* Port detail drawer: desktop side panel, mobile modal, hide/unhide actions. */
 
-import { S, saveView } from './state.js?v=135';
-import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=135';
-import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=135';
-import { trapTab } from './a11y.js?v=135';
-import { api, fetchHostOccupancy } from './api.js?v=135';
-import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost } from './hosts.js?v=135';
-import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=135';
+import { S, saveView } from './state.js?v=136';
+import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=136';
+import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=136';
+import { trapTab } from './a11y.js?v=136';
+import { api, fetchHostOccupancy } from './api.js?v=136';
+import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost, stampHostProvenance } from './hosts.js?v=136';
+import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=136';
 import {
   render, syncHiddenButton, getKnownForFree, hiddenOccupancy, buildSearchContext,
   getCellLabel, showCopyToast, applyPendingGridFocus, freeStub, pendingStub,
   portFromList,
-} from './grid.js?v=135';
-import { closeModals, modalOpen, openModal } from './modal.js?v=135';
-import { portUiLinksHtml } from './ui-links.js?v=135';
+} from './grid.js?v=136';
+import { closeModals, modalOpen, openModal } from './modal.js?v=136';
+import { portUiLinksHtml } from './ui-links.js?v=136';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 const CONTAINER_STATUSES = new Set([
@@ -50,8 +50,14 @@ function detailLeaseText(row) {
   return row && isLease(row) ? fmtRemaining(remainingSeconds(row.expires_at)) : '';
 }
 
-function detailUiLinksHtml(port, hostId, locale) {
-  if (hostId && hostId !== 'local') return '';
+function isConfirmedLocalRow(p, activeHost) {
+  return (!activeHost || activeHost === 'local') &&
+    (!S.selectedHostId || S.selectedHostId === 'local') &&
+    !!(p && (!p._hostId || p._hostId === 'local') && !p._pending && !p._unavailable && !p._missing && p.status !== 'unknown');
+}
+
+function detailUiLinksHtml(port, hostId, locale, row) {
+  if (!isConfirmedLocalRow(row, hostId)) return '';
   return portUiLinksHtml(S.meta.ui_links, port, locale);
 }
 
@@ -126,13 +132,15 @@ export function configureDetail(actions) {
         showHidden: S.showHidden,
         locale,
         leaseText: detailLeaseText(local),
-        uiLinksHtml: detailUiLinksHtml(port, hostId, locale),
+        uiLinksHtml: detailUiLinksHtml(port, hostId, locale, local),
         otherHtml: '',
       };
       renderDetail(local);
       return;
     }
-    const stub = fallback && fallback.port === port ? fallback : pendingStub(port);
+    const stub = fallback && fallback.port === port && (!fallback._hostId || fallback._hostId === hostId)
+      ? fallback
+      : pendingStub(port);
     S.detailShownPort = port;
     shownDetail = {
       hostId,
@@ -146,7 +154,7 @@ export function configureDetail(actions) {
       showHidden: S.showHidden,
       locale,
       leaseText: detailLeaseText(stub),
-      uiLinksHtml: detailUiLinksHtml(port, hostId, locale),
+      uiLinksHtml: detailUiLinksHtml(port, hostId, locale, stub),
       otherHtml: '',
     };
     renderDetail(stub);
@@ -156,12 +164,12 @@ export function configureDetail(actions) {
       if (res.status === 404) {
         const data = dataForHost(openedHost);
         const locked = !!(data && data.summary && data.summary.hidden_locked);
-        const missingRow = Object.assign(freeStub(port), {
+        const missingRow = stampHostProvenance(Object.assign(freeStub(port), {
           status: 'unknown',
           _missing: true,
           _locked: locked,
           is_hidden: false,
-        });
+        }), openedHost);
         const latestState = hostSnapshotState(openedHost);
         const latestLocale = currentLocale();
         shownDetail = {
@@ -184,7 +192,7 @@ export function configureDetail(actions) {
       }
       if (!res.ok) {
         if (res.status === 503) {
-          const unavailableRow = { ...pendingStub(port), _pending: false, _unavailable: true };
+          const unavailableRow = stampHostProvenance({ ...pendingStub(port), _pending: false, _unavailable: true }, openedHost);
           const latestState = hostSnapshotState(openedHost);
           const latestLocale = currentLocale();
           S.detailShownPort = port;
@@ -214,6 +222,7 @@ export function configureDetail(actions) {
       return res.json();
     }).then(function (row) {
       if (!row || gen !== S.portDetailGen || S.selectedPort !== port || S.selectedHostId !== openedHost) return;
+      stampHostProvenance(row, openedHost);
       if (row.known_service) S.knownCache[port] = row.known_service;
       const latestState = hostSnapshotState(openedHost);
       const latestLocale = currentLocale();
@@ -229,7 +238,7 @@ export function configureDetail(actions) {
         showHidden: S.showHidden,
         locale: latestLocale,
         leaseText: detailLeaseText(row),
-        uiLinksHtml: detailUiLinksHtml(port, openedHost, latestLocale),
+        uiLinksHtml: detailUiLinksHtml(port, openedHost, latestLocale, row),
         otherHtml: '',
       };
       renderDetail(row);
@@ -258,7 +267,7 @@ export function configureDetail(actions) {
       const rowKey = detailRowSignature(entry);
       const nextOtherHtml = otherMachinesHtml(S.selectedPort, hostId);
       const leaseText = detailLeaseText(entry);
-      const uiLinksHtml = detailUiLinksHtml(S.selectedPort, hostId, locale);
+      const uiLinksHtml = detailUiLinksHtml(S.selectedPort, hostId, locale, entry);
       if (
         sameRendered &&
         shownDetail.fromList &&
@@ -274,6 +283,7 @@ export function configureDetail(actions) {
       ) {
         return;
       }
+      S.portDetailGen += 1;
       S.detailShownPort = S.selectedPort;
       shownDetail = {
         hostId,
@@ -308,7 +318,7 @@ export function configureDetail(actions) {
     }
     if (shownDetail.pending) return;
     const nextOtherHtml = otherMachinesHtml(S.selectedPort, hostId);
-    const uiLinksHtml = detailUiLinksHtml(S.selectedPort, hostId, locale);
+    const uiLinksHtml = detailUiLinksHtml(S.selectedPort, hostId, locale, shownDetail.row);
     if (
       nextOtherHtml !== shownDetail.otherHtml ||
       locale !== shownDetail.locale ||
@@ -536,7 +546,8 @@ export function configureDetail(actions) {
 
     html += otherHtml;
 
-    if (!remote && !p.is_reservation && (p.manual_label != null || p.source_type === 'manual')) {
+    const confirmedLocal = isConfirmedLocalRow(p, activeHost);
+    if (confirmedLocal && !p.is_reservation && (p.manual_label != null || p.source_type === 'manual')) {
       html += '<form class="detail-label-form" data-label-host="' + escapeHtml(activeHost) +
         '" data-label-form="' + portStr + '"><label><span class="key">' +
         escapeHtml(t('detail.label')) + '</span><input type="text" maxlength="80" value="' +
@@ -544,7 +555,7 @@ export function configureDetail(actions) {
         escapeHtml(t('detail.saveLabel')) + '</button></form>';
     }
 
-    if (!remote && !p._missing) {
+    if (confirmedLocal) {
     html += '<div class="action-row">';
     if (p.is_hidden) {
       html += '<button type="button" class="btn-unhide" data-unhide-port="' + portStr + '">' + escapeHtml(t('detail.unhide')) + '</button>';
@@ -584,7 +595,7 @@ export function configureDetail(actions) {
     }
 
     const locale = currentLocale();
-    if ((!S.selectedHostId || S.selectedHostId === 'local') && !p._pending && !p._unavailable && !p._missing) {
+    if (isConfirmedLocalRow(p, activeHost)) {
       const linkHtml = portUiLinksHtml(S.meta.ui_links, p.port, locale);
       if (linkHtml) html += '<div class="action-row">' + linkHtml + '</div>';
     }
@@ -729,6 +740,9 @@ export function configureDetail(actions) {
       S.currentData = dataForHost(S.focusHostId) || null;
     } else {
       S.currentData = data;
+      if (!S.hostMaps.local) S.hostMaps.local = {};
+      S.hostMaps.local.data = data;
+      S.hostMaps.local.error = '';
     }
     const followup = S.pendingAfterUnlock;
     S.pendingAfterUnlock = null;
@@ -781,16 +795,22 @@ export function configureDetail(actions) {
     }
   }
 
+  function blockedByRemoteProvenance() {
+    if (S.selectedHostId && S.selectedHostId !== 'local') return true;
+    if (shownDetail && shownDetail.row && shownDetail.row._hostId && shownDetail.row._hostId !== 'local') return true;
+    return false;
+  }
+
   window._portLightHide = function (port) {
-    if (S.selectedHostId && S.selectedHostId !== 'local') return;
+    if (blockedByRemoteProvenance()) return;
     return mutateDetail('/api/hidden/' + port, { method: 'POST' }, tick);
   };
   window._portLightUnhide = function (port) {
-    if (S.selectedHostId && S.selectedHostId !== 'local') return;
+    if (blockedByRemoteProvenance()) return;
     return mutateDetail('/api/hidden/' + port, { method: 'DELETE' }, tick);
   };
   window._portLightDeleteManual = function (port) {
-    if (S.selectedHostId && S.selectedHostId !== 'local') return;
+    if (blockedByRemoteProvenance()) return;
     if (!window.confirm(t('detail.deleteConfirm', { port: port }))) return;
     return mutateDetail('/api/manual-ports/' + port, { method: 'DELETE' }, function () {
       closeDetail();
@@ -798,7 +818,7 @@ export function configureDetail(actions) {
     });
   };
   window._portLightSaveLabel = function (port, label) {
-    if (S.selectedHostId && S.selectedHostId !== 'local') return;
+    if (blockedByRemoteProvenance()) return;
     const rawLabel = String(label ?? '');
     return mutateDetail('/api/manual-ports/' + port, {
       method: 'PATCH',
