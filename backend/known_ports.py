@@ -114,7 +114,7 @@ KNOWN_PORTS: dict[int, dict] = {
     1900:   {"name": "DLNA",         "description": "UPnP / DLNA media discovery",                   "category": "selfhosted","is_access_port": False},
     1935:   {"name": "RTMP",         "description": "RTMP ingest (OBS / media servers)",             "category": "selfhosted","is_access_port": False},
     1984:   {"name": "Changedetection","description": "changedetection.io",                           "category": "selfhosted","is_access_port": True},
-    3012:   {"name": "Vaultwarden WS","description": "Vaultwarden WebSocket notifications",           "category": "selfhosted","is_access_port": False},
+    3012:   {"name": "Vaultwarden WS","description": "Vaultwarden legacy WebSocket (<1.31)",         "category": "selfhosted","is_access_port": False},
     4533:   {"name": "Navidrome",    "description": "Navidrome music server (default)",              "category": "selfhosted","is_access_port": True},
     7878:   {"name": "Radarr",       "description": "Radarr movie manager",                         "category": "selfhosted","is_access_port": True},
     8081:   {"name": "AdGuard",      "description": "AdGuard Home web UI",                           "category": "selfhosted","is_access_port": True},

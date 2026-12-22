@@ -279,3 +279,195 @@ def test_default_reservation_uses_unprivileged_floor_and_replays_cleanly(monkeyp
         assert recovered.status_code == 200
         assert recovered.json() == data
 
+
+def test_e2e_mid_walk_compose_creation_blocks_suggest_and_reservation(monkeypatch, compose_dir):
+    import os
+    from backend import compose_scanner as cs
+
+    cs.clear_cache()
+    app_dir = compose_dir / "hass"
+    app_dir.mkdir()
+
+    created = {"done": False}
+    real_record_dir = cs._record_dir
+
+    def race_record_dir(path, *args, **kwargs):
+        if not created["done"] and os.path.abspath(os.fspath(path)) == os.path.abspath(str(app_dir)):
+            created["done"] = True
+            (app_dir / "compose.yaml").write_text(
+                "services:\n  hass:\n    ports: ['8123:80']\n", encoding="utf-8",
+            )
+        return real_record_dir(path, *args, **kwargs)
+
+    monkeypatch.setattr(cs, "_record_dir", race_record_dir)
+    monkeypatch.setenv("COMPOSE_SCAN_DIR", str(compose_dir))
+    monkeypatch.setattr(main, "scan_compose_tree", cs.scan_compose_tree)
+
+    with TestClient(main.app) as client:
+        # Initial monitor scan hit the mid-walk creation; subsequent refresh must see 8123.
+        main._monitor.refresh()
+        assert client.get("/api/ports/8123").json()["status"] == "configured"
+        suggest = client.get("/api/ports/suggest", params={"start": 8123, "end": 8123})
+        assert suggest.status_code == 200
+        assert suggest.json()["ports"] == []
+        res = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8123, "end": 8123},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res.status_code == 200
+        assert res.json()["ports"] == []
+        assert res.json()["reserved"] == []
+    assert port_store.get_manual_ports() == []
+
+
+def test_e2e_mid_scan_macvlan_transition_blocks_suggest_and_reservation(monkeypatch):
+    from types import SimpleNamespace
+    from docker.models.containers import ContainerCollection
+    from backend import docker_scanner as ds
+
+    cid = "mv111111111111222222222222"
+    running_summary = {
+        "Id": cid,
+        "Names": ["/gateway"],
+        "State": "running",
+        "Status": "Up 1 minute",
+        "Created": 1700000000,
+        "Ports": [],
+        "HostConfig": {"NetworkMode": "lan"},
+        "NetworkSettings": {
+            "Networks": {
+                "lan": {"NetworkID": "net-lan", "IPAddress": "192.168.1.80", "GlobalIPv6Address": ""},
+            },
+        },
+        "Labels": {},
+    }
+    exited_attrs = {
+        "Id": cid,
+        "Name": "/gateway",
+        "State": {"Status": "exited", "Running": False, "Pid": 0},
+        "Config": {"Image": "nginx:alpine", "Labels": {}, "ExposedPorts": {"8443/tcp": {}}, "Env": []},
+        "HostConfig": {"NetworkMode": "lan", "PortBindings": {}},
+        "NetworkSettings": {
+            "Ports": {},
+            "Networks": {
+                "lan": {"NetworkID": "net-lan", "IPAddress": "", "GlobalIPv6Address": ""},
+            },
+        },
+    }
+    running_attrs = {
+        "Id": cid,
+        "Name": "/gateway",
+        "State": {"Status": "running", "Running": True, "Pid": 4200},
+        "Config": {"Image": "nginx:alpine", "Labels": {}, "ExposedPorts": {"8443/tcp": {}}, "Env": []},
+        "HostConfig": {"NetworkMode": "lan", "PortBindings": {}},
+        "NetworkSettings": {
+            "Ports": {},
+            "Networks": {
+                "lan": {"NetworkID": "net-lan", "IPAddress": "192.168.1.80", "GlobalIPv6Address": ""},
+            },
+        },
+    }
+    calls = {"inspect": 0}
+
+    class FakeLowLevelApi:
+        def containers(self, **_kwargs):
+            return [running_summary]
+
+        def inspect_container(self, target_cid):
+            assert target_cid == cid
+            calls["inspect"] += 1
+            return exited_attrs if calls["inspect"] == 1 else running_attrs
+
+    class FakeNetworks:
+        def get(self, _net_id):
+            return SimpleNamespace(attrs={"Driver": "macvlan"})
+
+    class FakeClient:
+        def __init__(self):
+            self.api = FakeLowLevelApi()
+            self.containers = ContainerCollection(client=self)
+            self.networks = FakeNetworks()
+
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {})
+    monkeypatch.setattr(ds, "_LAST_PUBLISH", {})
+    monkeypatch.setattr(ds, "_NET_DRIVER", {})
+    monkeypatch.setattr(ds, "_docker_client", lambda: FakeClient())
+    monkeypatch.setattr(main, "scan_containers", ds.scan_containers)
+
+    with TestClient(main.app) as client:
+        # Startup scan hit the running->exited inspect race. Next scan sees container running again.
+        assert calls["inspect"] == 1
+        main._monitor.refresh()
+        assert calls["inspect"] == 2
+        assert client.get("/api/ports/8443").json()["status"] == "used"
+        suggest = client.get("/api/ports/suggest", params={"start": 8443, "end": 8443})
+        assert suggest.status_code == 200
+        assert suggest.json()["ports"] == []
+        res = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8443, "end": 8443},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res.status_code == 200
+        assert res.json()["ports"] == []
+        assert res.json()["reserved"] == []
+    assert port_store.get_manual_ports() == []
+
+
+def test_e2e_compose_ns_mode_target_change_blocks_suggest_and_reservation(monkeypatch, compose_dir):
+    import os
+    from backend import compose_scanner as cs
+
+    cs.clear_cache()
+    host_ns = compose_dir / "host_netns"
+    host_ns.write_text("", encoding="utf-8")
+    ns_target = compose_dir / "MyNet"
+    stack_dir = compose_dir / "stacks"
+    stack_dir.mkdir()
+    (stack_dir / "compose.yaml").write_text(
+        "services:\n"
+        "  svc:\n"
+        f"    network_mode: 'ns:{ns_target}'\n"
+        "    expose:\n"
+        "      - '8333'\n",
+        encoding="utf-8",
+    )
+
+    def fake_is_host_netns(mode: str | None) -> bool:
+        text = (mode or "").strip()
+        if text.lower() == "host":
+            return True
+        if not text.lower().startswith("ns:"):
+            return False
+        path = text.split(":", 1)[1].strip()
+        try:
+            return os.path.exists(path) and os.path.samestat(os.stat(path), os.stat(host_ns))
+        except OSError:
+            return False
+
+    monkeypatch.setattr(cs, "is_host_netns_mode", fake_is_host_netns)
+    monkeypatch.setenv("COMPOSE_SCAN_DIR", str(stack_dir))
+    monkeypatch.setattr(main, "scan_compose_tree", cs.scan_compose_tree)
+
+    with TestClient(main.app) as client:
+        # Initial scan: ns_target does not exist -> 8333 is free and Compose scan is cached.
+        assert client.get("/api/ports/suggest", params={"start": 8333, "end": 8333}).json()["ports"] == [8333]
+
+        # Point ns_target to the host netns WITHOUT touching compose.yaml.
+        os.symlink(host_ns, ns_target)
+        main._monitor.refresh()
+
+        assert client.get("/api/ports/8333").json()["status"] == "configured"
+        suggest = client.get("/api/ports/suggest", params={"start": 8333, "end": 8333})
+        assert suggest.status_code == 200
+        assert suggest.json()["ports"] == []
+        res = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8333, "end": 8333},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res.status_code == 200
+        assert res.json()["ports"] == []
+        assert res.json()["reserved"] == []
+    assert port_store.get_manual_ports() == []

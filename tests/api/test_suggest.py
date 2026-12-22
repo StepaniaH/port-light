@@ -259,14 +259,11 @@ def test_suggest_and_reserve_reject_inverted_explicit_bounds(monkeypatch):
         (1, 9999, None, None, (1024, 9999)),
         (1, 9999, None, 2000, (1024, 2000)),
         (1, 9999, None, 1024, (1024, 1024)),
-        (1, 9999, None, 1023, (1, 1023)),
-        (1, 9999, None, 500, (1, 500)),
-        (1, 500, None, None, (1, 500)),
-        (500, 100, None, None, (100, 500)),
         (5000, 100, None, None, (1024, 5000)),
         (2000, 9999, None, None, (2000, 9999)),
         (1, 9999, 1, None, (1, 9999)),
         (1, 9999, 80, 90, (80, 90)),
+        (1, 500, 80, None, (80, 500)),
     ],
 )
 def test_resolve_allocation_range_floor_and_bounds(range_start, range_end, start, end, expected):
@@ -282,9 +279,13 @@ def test_resolve_allocation_range_floor_and_bounds(range_start, range_end, start
         (1, 9999, 20000, None),
         (100, 9999, None, 50),
         (1, 9999, 200, 100),
+        (1, 9999, None, 1023),
+        (1, 9999, None, 500),
+        (1, 500, None, None),
+        (500, 100, None, None),
     ],
 )
-def test_resolve_allocation_range_rejects_inverted_bounds(range_start, range_end, start, end):
+def test_resolve_allocation_range_rejects_inverted_or_subfloor_bounds(range_start, range_end, start, end):
     from fastapi import HTTPException
     import backend.main as main
 
@@ -310,11 +311,16 @@ def test_suggest_default_floor_preserves_dashboard_and_explicit_overrides(monkey
     assert default_res.json()["ports"] == [1024, 1025]
     assert default_res.json()["range"] == {"start": 1024, "end": 9999}
 
-    # Sub-1024 upper bound stays below 1024.
+    # Sub-1024 upper bound without explicit start or rule is rejected with 400.
     sub_res = client.get("/api/ports/suggest", params={"count": 2, "end": 500})
-    assert sub_res.status_code == 200
-    assert sub_res.json()["ports"] == [1, 2]
-    assert sub_res.json()["range"] == {"start": 1, "end": 500}
+    assert sub_res.status_code == 400
+    sub_reserve = client.post(
+        "/api/reservations",
+        json={"count": 1, "end": 500},
+        headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+    )
+    assert sub_reserve.status_code == 400
+    assert port_store.get_manual_ports() == []
 
     # Explicit start below 1024 is honored verbatim.
     explicit_one = client.get("/api/ports/suggest", params={"count": 2, "start": 1})
@@ -340,10 +346,12 @@ def test_suggest_default_floor_preserves_dashboard_and_explicit_overrides(monkey
     assert rule_res.json()["ports"] == [80, 81]
     assert rule_res.json()["range"] == {"start": 80, "end": 2000}
 
-    # Configured PORT_RANGE_END < 1024 keeps resolved low bound < 1024.
+    # Configured PORT_RANGE_END < 1024 rejects unconstrained suggest/reserve,
+    # while explicit start still allocates within (start, PORT_RANGE_END).
     monkeypatch.setenv("PORT_RANGE_END", "500")
     low_cfg = client.get("/api/ports/suggest", params={"count": 2})
-    assert low_cfg.status_code == 200
-    assert low_cfg.json()["ports"] == [1, 2]
-    assert low_cfg.json()["range"] == {"start": 1, "end": 500}
-
+    assert low_cfg.status_code == 400
+    explicit_low_cfg = client.get("/api/ports/suggest", params={"count": 2, "start": 80})
+    assert explicit_low_cfg.status_code == 200
+    assert explicit_low_cfg.json()["ports"] == [80, 81]
+    assert explicit_low_cfg.json()["range"] == {"start": 80, "end": 500}

@@ -38,8 +38,9 @@ _NET_DRIVER: dict[str, str] = {}
 _NET_DRIVER_MAX = 256
 _LAST_PUBLISH: dict[str, list[dict]] = {}
 _LAST_PUBLISH_MAX = 256
-_INSPECT_CACHE: dict[str, tuple[tuple, dict]] = {}
+_INSPECT_CACHE: dict[str, tuple[tuple, dict, float]] = {}
 _INSPECT_CACHE_MAX = 512
+_INSPECT_CACHE_TTL_S = 60.0
 _ACTIVE_CONTAINER_STATES = frozenset({"running", "restarting", "paused"})
 _REQUIRED_SUMMARY_KEYS = ("State", "Created", "Names", "Ports")
 _TRAEFIK_BAD_HOST = re.compile(r"[\\^$+*?()\[\]{}|]")
@@ -227,6 +228,119 @@ def _forced_reinspect_ids(summaries: list[dict]) -> set[str]:
     return forced
 
 
+def _canonical_networks(networks_raw) -> tuple:
+    if not isinstance(networks_raw, dict):
+        return ()
+    nets_list: list[tuple] = []
+    for net_name, net_cfg in networks_raw.items():
+        if not isinstance(net_cfg, dict):
+            nets_list.append((str(net_name), "", "", "", "", ""))
+            continue
+        ipam = net_cfg.get("IPAMConfig")
+        ipam_dict = ipam if isinstance(ipam, dict) else {}
+        nets_list.append((
+            str(net_name),
+            str(net_cfg.get("NetworkID") or ""),
+            str(net_cfg.get("IPAddress") or ""),
+            str(net_cfg.get("GlobalIPv6Address") or ""),
+            str(ipam_dict.get("IPv4Address") or ""),
+            str(ipam_dict.get("IPv6Address") or ""),
+        ))
+    return tuple(sorted(nets_list, key=_tuple_sort_key))
+
+
+def _summary_matches_attrs(row: dict, attrs: dict) -> bool:
+    if not isinstance(attrs, dict) or not attrs:
+        return False
+    row_id = str(row.get("Id") or "")
+    if not row_id or str(attrs.get("Id") or "") != row_id:
+        return False
+
+    row_state = str(row.get("State") or "").strip().lower()
+    attrs_state = attrs.get("State")
+    if not isinstance(attrs_state, dict):
+        return False
+    if str(attrs_state.get("Status") or "").strip().lower() != row_state:
+        return False
+    if "Running" in attrs_state and bool(attrs_state["Running"]) != (row_state == "running"):
+        return False
+    if "Paused" in attrs_state and bool(attrs_state["Paused"]) != (row_state == "paused"):
+        return False
+    if "Restarting" in attrs_state and bool(attrs_state["Restarting"]) != (row_state == "restarting"):
+        return False
+
+    attrs_name = attrs.get("Name")
+    row_names = row.get("Names")
+    if attrs_name and isinstance(row_names, (list, tuple)) and row_names:
+        clean_names = {str(n).lstrip("/") for n in row_names if isinstance(n, str)}
+        if str(attrs_name).lstrip("/") not in clean_names:
+            return False
+
+    row_host_cfg = row.get("HostConfig")
+    if isinstance(row_host_cfg, dict) and "NetworkMode" in row_host_cfg:
+        attrs_host_cfg = attrs.get("HostConfig")
+        attrs_mode = attrs_host_cfg.get("NetworkMode") if isinstance(attrs_host_cfg, dict) else ""
+        if str(attrs_mode or "") != str(row_host_cfg.get("NetworkMode") or ""):
+            return False
+
+    row_net_settings = row.get("NetworkSettings")
+    row_networks = row_net_settings.get("Networks") if isinstance(row_net_settings, dict) else None
+    attrs_net_settings = attrs.get("NetworkSettings")
+    if attrs_net_settings is not None and not isinstance(attrs_net_settings, dict):
+        return False
+    if isinstance(row_networks, dict):
+        attrs_networks = (attrs_net_settings or {}).get("Networks")
+        if attrs_networks is not None and not isinstance(attrs_networks, dict):
+            return False
+        if _canonical_networks(row_networks) != _canonical_networks(attrs_networks or {}):
+            return False
+
+    summary_ports: set[tuple[int, int, str, str]] = set()
+    for p in row.get("Ports") or ():
+        if not isinstance(p, dict):
+            return False
+        pub = p.get("PublicPort")
+        if pub is None:
+            continue
+        priv = p.get("PrivatePort")
+        try:
+            pub_i = int(pub)
+            priv_i = int(priv)
+        except (TypeError, ValueError):
+            return False
+        if pub_i < 1 or pub_i > 65535 or priv_i < 1 or priv_i > 65535:
+            continue
+        proto = str(p.get("Type") or "tcp").strip().lower() or "tcp"
+        ip = strip_brackets(str(p.get("IP") or "0.0.0.0").strip()) or "0.0.0.0"
+        summary_ports.add((pub_i, priv_i, proto, ip))
+
+    raw_net_ports = (attrs_net_settings or {}).get("Ports")
+    if raw_net_ports is not None and not isinstance(raw_net_ports, dict):
+        return False
+    attrs_ports: set[tuple[int, int, str, str]] = set()
+    for spec, binding_list in (raw_net_ports or {}).items():
+        if binding_list is None:
+            continue
+        if isinstance(binding_list, dict):
+            binding_list = [binding_list]
+        if not isinstance(binding_list, list):
+            return False
+        cp, proto = _split_port_spec(spec)
+        if cp is None:
+            continue
+        proto = str(proto or "tcp").strip().lower() or "tcp"
+        for b in binding_list:
+            if not isinstance(b, dict):
+                continue
+            hp = _usable_host_port(b.get("HostPort"))
+            if hp is None:
+                continue
+            ip = strip_brackets(str(b.get("HostIp") or "0.0.0.0").strip()) or "0.0.0.0"
+            attrs_ports.add((hp, cp, proto, ip))
+
+    return summary_ports == attrs_ports
+
+
 def _summary_fingerprint(row: dict) -> tuple | None:
     if not isinstance(row, dict):
         return None
@@ -262,23 +376,7 @@ def _summary_fingerprint(row: dict) -> tuple | None:
 
     net_settings = row.get("NetworkSettings")
     networks_raw = net_settings.get("Networks") if isinstance(net_settings, dict) else None
-    nets_list: list[tuple] = []
-    if isinstance(networks_raw, dict):
-        for net_name, net_cfg in networks_raw.items():
-            if not isinstance(net_cfg, dict):
-                nets_list.append((net_name, None, None, None, None, None))
-                continue
-            ipam = net_cfg.get("IPAMConfig")
-            ipam_dict = ipam if isinstance(ipam, dict) else {}
-            nets_list.append((
-                net_name,
-                net_cfg.get("NetworkID"),
-                net_cfg.get("IPAddress"),
-                net_cfg.get("GlobalIPv6Address"),
-                ipam_dict.get("IPv4Address"),
-                ipam_dict.get("IPv6Address"),
-            ))
-    nets_tuple = tuple(sorted(nets_list, key=_tuple_sort_key))
+    nets_tuple = _canonical_networks(networks_raw)
 
     labels_raw = row.get("Labels")
     if isinstance(labels_raw, dict):
@@ -313,17 +411,23 @@ def _is_not_found_error(exc: Exception) -> bool:
 
 
 def _lookup_inspect(cid: str, fp: tuple) -> dict | None:
+    now = time.monotonic()
     with _LOCK:
         entry = _INSPECT_CACHE.get(cid)
-        if entry is None or entry[0] != fp:
+        if entry is None:
+            return None
+        cached_fp, attrs, cached_at = entry
+        if cached_fp != fp or (now - cached_at) >= _INSPECT_CACHE_TTL_S:
+            _INSPECT_CACHE.pop(cid, None)
             return None
         _INSPECT_CACHE[cid] = _INSPECT_CACHE.pop(cid)
-        return entry[1]
+        return attrs
 
 
 def _cache_inspect(cid: str, fp: tuple, attrs: dict) -> None:
+    now = time.monotonic()
     with _LOCK:
-        _lru_put(_INSPECT_CACHE, cid, (fp, attrs), _INSPECT_CACHE_MAX)
+        _lru_put(_INSPECT_CACHE, cid, (fp, attrs, now), _INSPECT_CACHE_MAX)
 
 
 def _evict_inspect(cid: str) -> None:
@@ -366,7 +470,11 @@ def _scan_containers_low_level(
                 _drop_client()
                 degradations.report("docker", "daemon", "list failed")
                 raise ScanUnavailable("Docker list failed")
-            if fp is not None and not _attrs_is_active_host_or_joiner(attrs):
+            if (
+                fp is not None
+                and not _attrs_is_active_host_or_joiner(attrs)
+                and _summary_matches_attrs(row, attrs)
+            ):
                 _cache_inspect(cid, fp, attrs)
             else:
                 _evict_inspect(cid)

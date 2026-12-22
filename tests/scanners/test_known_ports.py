@@ -60,7 +60,7 @@ def test_homelab_defaults(monkeypatch, tmp_path):
     }
     assert get_known_port(3012) == {
         "name": "Vaultwarden WS",
-        "description": "Vaultwarden WebSocket notifications",
+        "description": "Vaultwarden legacy WebSocket (<1.31)",
         "category": "selfhosted",
         "is_access_port": False,
     }
@@ -101,14 +101,18 @@ def test_homelab_defaults(monkeypatch, tmp_path):
         "is_access_port": True,
     }
     from backend.classification import collect_urls
-    assert collect_urls(
-        3012, ["0.0.0.0"], [], get_known_port(3012),
-        {"guess_urls": True, "url_host": "nas.lan", "url_scheme": "http"},
-    ) == []
-    assert collect_urls(
-        8090, ["0.0.0.0"], [], get_known_port(8090),
-        {"guess_urls": True, "url_host": "nas.lan", "url_scheme": "http"},
-    ) == ["http://nas.lan:8090"]
+    auto_opts = {"guess_urls": True, "url_host": "192.0.2.81", "url_scheme": "auto"}
+    assert collect_urls(8006, ["0.0.0.0"], [], get_known_port(8006), auto_opts) == [
+        "https://192.0.2.81:8006",
+    ]
+    assert collect_urls(8007, ["0.0.0.0"], [], get_known_port(8007), auto_opts) == [
+        "https://192.0.2.81:8007",
+    ]
+    assert collect_urls(3012, ["0.0.0.0"], [], get_known_port(3012), auto_opts) == []
+    for port in (1411, 8090, 9120, 9925, 51515, 61208):
+        assert collect_urls(port, ["0.0.0.0"], [], get_known_port(port), auto_opts) == [
+            f"http://192.0.2.81:{port}",
+        ]
     assert get_known_port(1) is None
 
 

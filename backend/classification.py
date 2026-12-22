@@ -543,6 +543,7 @@ def guess_url_host(ips: list[str], configured: str) -> str:
 
 
 WEB_URL_PORTS = (80, 443, 8080, 8443)
+HTTPS_PORTS = frozenset({443, 8006, 8007, 8443, 9443})
 
 
 def fallback_url_hosts(
@@ -686,7 +687,7 @@ def collect_urls(
         if scheme_pref in ("http", "https"):
             scheme = scheme_pref
         else:
-            scheme = "https" if port in (443, 8443, 9443) or "HTTPS" in name else "http"
+            scheme = "https" if port in HTTPS_PORTS or "HTTPS" in name else "http"
         if port in NO_HTTP_PORTS:
             return urls
         host = host_for_url(host)

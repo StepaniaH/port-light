@@ -423,8 +423,16 @@ def _resolve_allocation_range(
             )
         else:
             raise HTTPException(status_code=400, detail="end must be greater than or equal to start")
-    if start is None and lo < DEFAULT_ALLOCATION_FLOOR <= hi:
-        lo = DEFAULT_ALLOCATION_FLOOR
+    if start is None:
+        if hi < DEFAULT_ALLOCATION_FLOOR:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"end ({hi}) is below the default unprivileged allocation floor "
+                    f"({DEFAULT_ALLOCATION_FLOOR}); specify start or rule explicitly"
+                ),
+            )
+        lo = max(lo, DEFAULT_ALLOCATION_FLOOR)
     return lo, hi
 
 
