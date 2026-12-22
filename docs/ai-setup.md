@@ -23,7 +23,7 @@ AI setup and the packaged MCP entry point are available in v0.8.4 and later
 If you prefer installing and registering the client yourself on a machine that can reach Port-Light (Python 3.11+):
 
 ```bash
-uv tool install 'git+https://github.com/StepaniaH/port-light.git@v0.9.3'
+uv tool install 'git+https://github.com/StepaniaH/port-light.git@v0.9.4'
 port-light --url http://your-host:2100 mcp-config --client claude-code   # or codex, cursor, vscode, gemini-cli
 port-light --url http://your-host:2100 verify
 ```
