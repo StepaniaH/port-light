@@ -17,9 +17,11 @@ from .compose_limits import ComposeWouldFail, ComposePortLimit, _PortBudget, _po
 from .compose_ports import (_norm_proto as _norm_proto, _normalize_host_ip as _normalize_host_ip, parse_port_entry as parse_port_entry, parse_expose_entry as parse_expose_entry, parse_short_port as parse_short_port, _port_interval as _port_interval, expand_port_range as expand_port_range, _target_ports as _target_ports, _published_unset as _published_unset)
 from .compose_documents import (_unwrap_compose as _unwrap_compose, _service_map as _service_map, _port_entries as _port_entries, _overlay_port_fields as _overlay_port_fields, _overlay_compose_docs as _overlay_compose_docs, _load_yaml as _load_yaml, _ComposeTag as _ComposeTag)
 
-from .port_scanner import is_host_netns_mode
+from .port_scanner import _HOST_NETNS_PATHS, is_host_netns_mode
 from .safe_io import MAX_COMPOSE_BYTES, MAX_ENV_BYTES, is_blocked_path, is_within_root, read_regular_text
 from . import degradations
+
+_DEFAULT_IS_HOST_NETNS_MODE = is_host_netns_mode
 
 _SKIP_DIRS = frozenset({
     ".git", ".svn", ".hg", "node_modules", ".venv", "venv",
@@ -46,7 +48,10 @@ _TREE_CACHE_MAX = 16
 
 @dataclass
 class _ScanManifest:
-    dirs: dict[str, tuple[tuple | None, tuple[str, ...]]] = field(default_factory=dict)
+    dirs: dict[
+        str,
+        tuple[tuple | None, tuple[str, ...], tuple[tuple[str, tuple | None], ...], bool],
+    ] = field(default_factory=dict)
     paths: dict[str, tuple | None] = field(default_factory=dict)
     globs: dict[str, tuple[str, ...]] = field(default_factory=dict)
     ns_modes: dict[str, tuple] = field(default_factory=dict)
@@ -57,12 +62,16 @@ class _ScanManifest:
 class _CachedComposeTree:
     ports: tuple[ComposePort, ...]
     files_scanned: int
-    dirs: tuple[tuple[str, tuple[tuple | None, tuple[str, ...]]], ...]
+    dirs: tuple[
+        tuple[str, tuple[tuple | None, tuple[str, ...], tuple[tuple[str, tuple | None], ...], bool]],
+        ...,
+    ]
     paths: tuple[tuple[str, tuple | None], ...]
     globs: tuple[tuple[str, tuple[str, ...]], ...]
     env_sig: tuple[str, str]
     max_ports: int
     ns_modes: tuple[tuple[str, tuple], ...] = ()
+    skip_dirs: frozenset[str] = _SKIP_DIRS
 
 
 _TREE_CACHE: dict[tuple, _CachedComposeTree] = {}
@@ -108,43 +117,103 @@ def _path_sig(path: str | os.PathLike[str]) -> tuple | None:
     return ("entry", lfields, real)
 
 
-def _stat_identity(path: str) -> tuple[tuple | None, tuple | None]:
+def _strict_stat_identity(
+    path: str,
+    *,
+    allow_missing: bool = True,
+) -> tuple[tuple | None, tuple | None]:
     if not path:
         return (None, None)
     try:
-        st = os.stat(path)
-        stat_id: tuple | None = (st.st_dev, st.st_ino, st.st_mode)
-    except OSError:
-        stat_id = None
-    try:
         lst = os.lstat(path)
-        lstat_id: tuple | None = (
-            lst.st_dev,
-            lst.st_ino,
-            lst.st_mode,
-            lst.st_mtime_ns,
-            lst.st_ctime_ns,
-        )
-    except OSError:
-        lstat_id = None
+    except (FileNotFoundError, NotADirectoryError):
+        if allow_missing:
+            return (None, None)
+        raise
+    lstat_id = (
+        lst.st_dev,
+        lst.st_ino,
+        lst.st_mode,
+        lst.st_mtime_ns,
+        lst.st_ctime_ns,
+    )
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        if allow_missing:
+            return (None, lstat_id)
+        raise
+    stat_id = (st.st_dev, st.st_ino, st.st_mode)
     return (stat_id, lstat_id)
 
 
-def _ns_mode_sig(net: str) -> tuple:
+def _inspect_ns_mode(net: str) -> tuple[bool, tuple]:
     text = net.strip()
     ns_path = text.split(":", 1)[1].strip() if text.lower().startswith("ns:") else ""
-    return (
-        is_host_netns_mode(text),
-        _stat_identity(ns_path),
-        _stat_identity("/host/proc/1/ns/net"),
-        _stat_identity("/proc/1/ns/net"),
+    if not ns_path:
+        return (False, (False, (None, None), (None, None), (None, None)))
+    if is_host_netns_mode is not _DEFAULT_IS_HOST_NETNS_MODE:
+        target_id = _strict_stat_identity(ns_path, allow_missing=True)
+        is_host = bool(is_host_netns_mode(text))
+        return (is_host, (is_host, target_id, None, None))
+    if ns_path in ("/proc/1/ns/net", "/host/proc/1/ns/net"):
+        return (True, (True, "literal", ns_path))
+    target_id = _strict_stat_identity(ns_path, allow_missing=True)
+    target_stat = target_id[0]
+    if target_stat is None:
+        return (False, (False, target_id, (None, None), (None, None)))
+    host_proc_id = _strict_stat_identity(_HOST_NETNS_PATHS[0], allow_missing=True)
+    proc_id = _strict_stat_identity(_HOST_NETNS_PATHS[1], allow_missing=True)
+    host_proc_stat = host_proc_id[0]
+    proc_stat = proc_id[0]
+    is_host = bool(
+        (host_proc_stat is not None and target_stat[:2] == host_proc_stat[:2])
+        or (proc_stat is not None and target_stat[:2] == proc_stat[:2])
     )
+    return (is_host, (is_host, target_id, host_proc_id, proc_id))
+
+
+def _relevant_dir_entries(
+    entries: list[os.DirEntry],
+    *,
+    include_subdirs: bool,
+    skip_dirs: frozenset[str],
+) -> tuple[
+    list[tuple[str, str]],
+    list[str],
+    tuple[str, ...],
+    tuple[tuple[str, tuple | None], ...],
+]:
+    subdirs: list[tuple[str, str]] = []
+    files: list[str] = []
+    relevant_subdirs: list[str] = []
+    relevant_files: list[tuple[str, tuple | None]] = []
+    for entry in entries:
+        name = entry.name
+        is_link = entry.is_symlink()
+        is_dir = False if is_link else entry.is_dir(follow_symlinks=False)
+        if _is_compose_filename(name) or name == ".env":
+            if not is_blocked_path(entry.path):
+                relevant_files.append((name, _path_sig(entry.path)))
+        if is_dir:
+            if name not in skip_dirs and not name.startswith("."):
+                subdirs.append((name, entry.path))
+                if include_subdirs:
+                    relevant_subdirs.append(name)
+        else:
+            files.append(name)
+    relevant_subdirs.sort()
+    relevant_files.sort(key=lambda item: item[0])
+    return subdirs, files, tuple(relevant_subdirs), tuple(relevant_files)
 
 
 def _record_dir(
     path: str | os.PathLike[str],
     pre_sig: tuple | None,
-    entries: tuple[str, ...],
+    relevant_subdirs: tuple[str, ...],
+    relevant_files: tuple[tuple[str, tuple | None], ...],
+    *,
+    include_subdirs: bool = True,
 ) -> None:
     manifest = _scan_manifest.get()
     if manifest is None or manifest.unusable:
@@ -152,7 +221,7 @@ def _record_dir(
     key = os.path.abspath(os.fspath(path))
     if key in manifest.dirs:
         return
-    manifest.dirs[key] = (pre_sig, entries)
+    manifest.dirs[key] = (pre_sig, relevant_subdirs, relevant_files, include_subdirs)
 
 
 def _record_path(path: str | os.PathLike[str]) -> None:
@@ -173,16 +242,6 @@ def _record_glob(pattern: str, matches: tuple[str, ...]) -> None:
     if manifest is None or manifest.unusable:
         return
     manifest.globs[pattern] = matches
-
-
-def _record_ns_mode(net: str) -> None:
-    manifest = _scan_manifest.get()
-    if manifest is None or manifest.unusable:
-        return
-    key = net.strip()
-    if key in manifest.ns_modes:
-        return
-    manifest.ns_modes[key] = _ns_mode_sig(key)
 
 
 def _lookup_tree_cache(key: tuple) -> _CachedComposeTree | None:
@@ -222,13 +281,29 @@ def _tree_cache_entry_valid(
         return False
     if entry.env_sig != _blocked_env_sig():
         return False
+    abs_scan_dir = os.path.abspath(scan_dir)
     try:
         if not os.path.isdir(scan_dir) or os.path.realpath(scan_dir) != scan_root:
             return False
-        for dir_path, (expected_sig, expected_entries) in entry.dirs:
-            if _path_sig(dir_path) != expected_sig:
+        for dir_path, (expected_sig, expected_subdirs, expected_files, include_subdirs) in entry.dirs:
+            if expected_sig is None:
                 return False
-            if tuple(sorted(os.listdir(dir_path))) != expected_entries:
+            current_sig = _path_sig(dir_path)
+            if current_sig != expected_sig:
+                if dir_path == abs_scan_dir:
+                    if not os.path.isdir(dir_path) or os.path.realpath(dir_path) != scan_root:
+                        return False
+                else:
+                    if os.path.islink(dir_path) or not os.path.isdir(dir_path):
+                        return False
+            with os.scandir(dir_path) as it:
+                current_entries = list(it)
+            _, _, current_subdirs, current_files = _relevant_dir_entries(
+                current_entries,
+                include_subdirs=include_subdirs,
+                skip_dirs=entry.skip_dirs,
+            )
+            if current_subdirs != expected_subdirs or current_files != expected_files:
                 return False
         for file_path, expected_sig in entry.paths:
             if _path_sig(file_path) != expected_sig:
@@ -243,7 +318,7 @@ def _tree_cache_entry_valid(
             if tuple(sorted(current_matches)) != expected_matches:
                 return False
         for mode, expected_ns_sig in entry.ns_modes:
-            if _ns_mode_sig(mode) != expected_ns_sig:
+            if _inspect_ns_mode(mode)[1] != expected_ns_sig:
                 return False
     except OSError:
         return False
@@ -431,9 +506,29 @@ def _normalize_network_mode(raw) -> str | None:
 
 
 def _is_host_network(net: str | None) -> bool:
-    if isinstance(net, str) and net.strip().lower().startswith("ns:"):
-        _record_ns_mode(net)
-    return is_host_netns_mode(net)
+    if not net:
+        return False
+    text = net.strip()
+    if text.lower() == "host":
+        return True
+    if not text.lower().startswith("ns:"):
+        return False
+    try:
+        is_host, sig = _inspect_ns_mode(text)
+    except OSError as exc:
+        manifest = _scan_manifest.get()
+        if manifest is not None:
+            manifest.unusable = True
+        raise ComposeWouldFail(text) from exc
+    manifest = _scan_manifest.get()
+    if manifest is not None:
+        prev = manifest.ns_modes.get(text)
+        if prev is not None and prev != sig:
+            manifest.unusable = True
+            raise ComposeWouldFail(text)
+        if not manifest.unusable:
+            manifest.ns_modes[text] = sig
+    return is_host
 
 
 def _is_shared_netns(net: str | None) -> bool:
@@ -570,7 +665,8 @@ def _scan_compose_tree(
             )
         _evict_tree_cache(cache_key, expected=cached)
 
-    for attempt in range(2):
+    skip_dirs = _SKIP_DIRS | frozenset(exclude_dirs or ())
+    for attempt in range(3):
         if attempt > 0:
             if not os.path.isdir(scan_dir):
                 degradations.report("compose", "scan root", "directory unavailable")
@@ -659,6 +755,15 @@ def _scan_compose_tree(
                 files_scanned=len(seen_walk),
                 diagnostics=diagnostics,
             )
+            if manifest.unusable and not result.incomplete:
+                degradations.report("compose", "scan root", "compose metadata unreadable")
+                result = ComposeScan(
+                    ports=result.ports,
+                    truncated=result.truncated,
+                    incomplete=True,
+                    files_scanned=result.files_scanned,
+                    diagnostics=result.diagnostics,
+                )
             if (
                 not result.incomplete
                 and not result.truncated
@@ -675,14 +780,22 @@ def _scan_compose_tree(
                     env_sig=_blocked_env_sig(),
                     max_ports=_MAX_SCAN_PORTS,
                     ns_modes=tuple(manifest.ns_modes.items()),
+                    skip_dirs=skip_dirs,
                 )
                 if _tree_cache_entry_valid(candidate_entry, scan_dir, scan_root):
                     _store_tree_cache(cache_key, candidate_entry)
                     return result
                 _evict_tree_cache(cache_key)
-                if attempt == 0:
+                if attempt < 2:
                     continue
-                return result
+                degradations.report("compose", "scan root", "concurrent compose modification")
+                return ComposeScan(
+                    ports=result.ports,
+                    truncated=result.truncated,
+                    incomplete=True,
+                    files_scanned=result.files_scanned,
+                    diagnostics=result.diagnostics,
+                )
             _evict_tree_cache(cache_key)
             return result
         finally:
@@ -729,26 +842,19 @@ def _find_compose_files(
         pre_sig = _path_sig(root)
         with os.scandir(root) as it:
             entries = list(it)
-        observed_entries = tuple(sorted(entry.name for entry in entries))
-        _record_dir(root, pre_sig, observed_entries)
-        subdirs: list[tuple[str, str]] = []
-        files: list[str] = []
-        for entry in entries:
-            try:
-                is_dir = entry.is_dir()
-            except OSError:
-                is_dir = False
-            if is_dir:
-                name = entry.name
-                if name not in skip_dirs and not name.startswith("."):
-                    try:
-                        is_link = entry.is_symlink()
-                    except OSError:
-                        is_link = True
-                    if not is_link:
-                        subdirs.append((name, entry.path))
-            else:
-                files.append(entry.name)
+        include_subdirs = depth < max_depth
+        subdirs, files, relevant_subdirs, relevant_files = _relevant_dir_entries(
+            entries,
+            include_subdirs=include_subdirs,
+            skip_dirs=skip_dirs,
+        )
+        _record_dir(
+            root,
+            pre_sig,
+            relevant_subdirs,
+            relevant_files,
+            include_subdirs=include_subdirs,
+        )
         for name in sorted(files):
             if not _is_compose_filename(name):
                 continue

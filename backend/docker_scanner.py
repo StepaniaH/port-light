@@ -249,25 +249,26 @@ def _canonical_networks(networks_raw) -> tuple:
     return tuple(sorted(nets_list, key=_tuple_sort_key))
 
 
-def _summary_matches_attrs(row: dict, attrs: dict) -> bool:
+def _summary_consistent_with_attrs(row: dict, attrs: dict) -> bool:
     if not isinstance(attrs, dict) or not attrs:
         return False
     row_id = str(row.get("Id") or "")
     if not row_id or str(attrs.get("Id") or "") != row_id:
         return False
 
-    row_state = str(row.get("State") or "").strip().lower()
-    attrs_state = attrs.get("State")
-    if not isinstance(attrs_state, dict):
-        return False
-    if str(attrs_state.get("Status") or "").strip().lower() != row_state:
-        return False
-    if "Running" in attrs_state and bool(attrs_state["Running"]) != (row_state == "running"):
-        return False
-    if "Paused" in attrs_state and bool(attrs_state["Paused"]) != (row_state == "paused"):
-        return False
-    if "Restarting" in attrs_state and bool(attrs_state["Restarting"]) != (row_state == "restarting"):
-        return False
+    if "State" in row and row["State"] is not None:
+        row_state = str(row.get("State") or "").strip().lower()
+        attrs_state = attrs.get("State")
+        if not isinstance(attrs_state, dict):
+            return False
+        if str(attrs_state.get("Status") or "").strip().lower() != row_state:
+            return False
+        if "Running" in attrs_state and bool(attrs_state["Running"]) != (row_state == "running"):
+            return False
+        if "Paused" in attrs_state and bool(attrs_state["Paused"]) != (row_state == "paused"):
+            return False
+        if "Restarting" in attrs_state and bool(attrs_state["Restarting"]) != (row_state == "restarting"):
+            return False
 
     attrs_name = attrs.get("Name")
     row_names = row.get("Names")
@@ -295,50 +296,60 @@ def _summary_matches_attrs(row: dict, attrs: dict) -> bool:
         if _canonical_networks(row_networks) != _canonical_networks(attrs_networks or {}):
             return False
 
-    summary_ports: set[tuple[int, int, str, str]] = set()
-    for p in row.get("Ports") or ():
-        if not isinstance(p, dict):
-            return False
-        pub = p.get("PublicPort")
-        if pub is None:
-            continue
-        priv = p.get("PrivatePort")
-        try:
-            pub_i = int(pub)
-            priv_i = int(priv)
-        except (TypeError, ValueError):
-            return False
-        if pub_i < 1 or pub_i > 65535 or priv_i < 1 or priv_i > 65535:
-            continue
-        proto = str(p.get("Type") or "tcp").strip().lower() or "tcp"
-        ip = strip_brackets(str(p.get("IP") or "0.0.0.0").strip()) or "0.0.0.0"
-        summary_ports.add((pub_i, priv_i, proto, ip))
+    if "Ports" in row and row["Ports"] is not None:
+        summary_ports: set[tuple[int, int, str, str]] = set()
+        for p in row.get("Ports") or ():
+            if not isinstance(p, dict):
+                return False
+            pub = p.get("PublicPort")
+            if pub is None:
+                continue
+            priv = p.get("PrivatePort")
+            try:
+                pub_i = int(pub)
+                priv_i = int(priv)
+            except (TypeError, ValueError):
+                return False
+            if pub_i < 1 or pub_i > 65535 or priv_i < 1 or priv_i > 65535:
+                continue
+            proto = str(p.get("Type") or "tcp").strip().lower() or "tcp"
+            ip = strip_brackets(str(p.get("IP") or "0.0.0.0").strip()) or "0.0.0.0"
+            summary_ports.add((pub_i, priv_i, proto, ip))
 
-    raw_net_ports = (attrs_net_settings or {}).get("Ports")
-    if raw_net_ports is not None and not isinstance(raw_net_ports, dict):
+        raw_net_ports = (attrs_net_settings or {}).get("Ports")
+        if raw_net_ports is not None and not isinstance(raw_net_ports, dict):
+            return False
+        attrs_ports: set[tuple[int, int, str, str]] = set()
+        for spec, binding_list in (raw_net_ports or {}).items():
+            if binding_list is None:
+                continue
+            if isinstance(binding_list, dict):
+                binding_list = [binding_list]
+            if not isinstance(binding_list, list):
+                return False
+            cp, proto = _split_port_spec(spec)
+            if cp is None:
+                continue
+            proto = str(proto or "tcp").strip().lower() or "tcp"
+            for b in binding_list:
+                if not isinstance(b, dict):
+                    continue
+                hp = _usable_host_port(b.get("HostPort"))
+                if hp is None:
+                    continue
+                ip = strip_brackets(str(b.get("HostIp") or "0.0.0.0").strip()) or "0.0.0.0"
+                attrs_ports.add((hp, cp, proto, ip))
+
+        if summary_ports != attrs_ports:
+            return False
+
+    return True
+
+
+def _summary_matches_attrs(row: dict, attrs: dict) -> bool:
+    if "State" not in row or row["State"] is None:
         return False
-    attrs_ports: set[tuple[int, int, str, str]] = set()
-    for spec, binding_list in (raw_net_ports or {}).items():
-        if binding_list is None:
-            continue
-        if isinstance(binding_list, dict):
-            binding_list = [binding_list]
-        if not isinstance(binding_list, list):
-            return False
-        cp, proto = _split_port_spec(spec)
-        if cp is None:
-            continue
-        proto = str(proto or "tcp").strip().lower() or "tcp"
-        for b in binding_list:
-            if not isinstance(b, dict):
-                continue
-            hp = _usable_host_port(b.get("HostPort"))
-            if hp is None:
-                continue
-            ip = strip_brackets(str(b.get("HostIp") or "0.0.0.0").strip()) or "0.0.0.0"
-            attrs_ports.add((hp, cp, proto, ip))
-
-    return summary_ports == attrs_ports
+    return _summary_consistent_with_attrs(row, attrs)
 
 
 def _summary_fingerprint(row: dict) -> tuple | None:
@@ -439,68 +450,83 @@ def _scan_containers_low_level(
     list_fn,
     inspect_fn,
 ) -> list[tuple[dict, str, str, dict, str | None]]:
-    try:
-        summaries = list_fn(all=True) or []
-    except Exception:
-        _drop_client()
-        degradations.report("docker", "daemon", "list failed")
-        raise ScanUnavailable("Docker list failed")
+    for attempt in range(2):
+        try:
+            summaries = list_fn(all=True) or []
+        except Exception:
+            _drop_client()
+            degradations.report("docker", "daemon", "list failed")
+            raise ScanUnavailable("Docker list failed")
 
-    forced_ids = _forced_reinspect_ids(summaries)
-    seen_cids: set[str] = set()
-    inspected: list[tuple[dict, str, str, dict, str | None]] = []
+        forced_ids = _forced_reinspect_ids(summaries)
+        seen_cids: set[str] = set()
+        inspected: list[tuple[dict, str, str, dict, str | None]] = []
+        inconsistent = False
 
-    for row in summaries:
-        if not isinstance(row, dict):
-            continue
-        cid = row.get("Id")
-        if not isinstance(cid, str) or not cid:
-            continue
-        seen_cids.add(cid)
-        fp = None if cid in forced_ids else _summary_fingerprint(row)
-        attrs = _lookup_inspect(cid, fp) if fp is not None else None
-        if attrs is None:
-            try:
-                attrs = inspect_fn(cid) or {}
-            except Exception as exc:
-                if _is_not_found_error(exc):
+        for row in summaries:
+            if not isinstance(row, dict):
+                continue
+            cid = row.get("Id")
+            if not isinstance(cid, str) or not cid:
+                continue
+            seen_cids.add(cid)
+            fp = None if cid in forced_ids else _summary_fingerprint(row)
+            attrs = _lookup_inspect(cid, fp) if fp is not None else None
+            if attrs is None:
+                try:
+                    attrs = inspect_fn(cid) or {}
+                except Exception as exc:
+                    if _is_not_found_error(exc):
+                        _evict_inspect(cid)
+                        seen_cids.discard(cid)
+                        continue
+                    _drop_client()
+                    degradations.report("docker", "daemon", "list failed")
+                    raise ScanUnavailable("Docker list failed")
+                if not _summary_consistent_with_attrs(row, attrs):
                     _evict_inspect(cid)
-                    seen_cids.discard(cid)
-                    continue
-                _drop_client()
-                degradations.report("docker", "daemon", "list failed")
-                raise ScanUnavailable("Docker list failed")
-            if (
-                fp is not None
-                and not _attrs_is_active_host_or_joiner(attrs)
-                and _summary_matches_attrs(row, attrs)
-            ):
-                _cache_inspect(cid, fp, attrs)
+                    inconsistent = True
+                    break
+                if (
+                    fp is not None
+                    and not _attrs_is_active_host_or_joiner(attrs)
+                    and _summary_matches_attrs(row, attrs)
+                ):
+                    _cache_inspect(cid, fp, attrs)
+                else:
+                    _evict_inspect(cid)
+
+            raw_name = attrs.get("Name")
+            if raw_name is not None:
+                name = str(raw_name).lstrip("/")
             else:
-                _evict_inspect(cid)
+                raw_names = row.get("Names") or ()
+                name = str(raw_names[0]).lstrip("/") if raw_names else ""
+            raw_state = attrs.get("State")
+            if isinstance(raw_state, dict):
+                status = str(raw_state.get("Status") or row.get("State") or "")
+            elif raw_state is not None:
+                status = str(raw_state)
+            else:
+                status = str(row.get("State") or "")
+            labels = (attrs.get("Config") or {}).get("Labels") or {}
+            eff_cid = (attrs.get("Id") or cid or "") or None
+            inspected.append((attrs, name, status, labels, eff_cid))
 
-        raw_name = attrs.get("Name")
-        if raw_name is not None:
-            name = str(raw_name).lstrip("/")
-        else:
-            raw_names = row.get("Names") or ()
-            name = str(raw_names[0]).lstrip("/") if raw_names else ""
-        raw_state = attrs.get("State")
-        if isinstance(raw_state, dict):
-            status = str(raw_state.get("Status") or row.get("State") or "")
-        elif raw_state is not None:
-            status = str(raw_state)
-        else:
-            status = str(row.get("State") or "")
-        labels = (attrs.get("Config") or {}).get("Labels") or {}
-        eff_cid = (attrs.get("Id") or cid or "") or None
-        inspected.append((attrs, name, status, labels, eff_cid))
+        if inconsistent:
+            if attempt == 0:
+                continue
+            clear_caches()
+            degradations.report("docker", "daemon", "inconsistent container state")
+            raise ScanUnavailable("Docker container state inconsistent")
 
-    with _LOCK:
-        stale = [k for k in _INSPECT_CACHE if k not in seen_cids]
-        for k in stale:
-            del _INSPECT_CACHE[k]
-    return inspected
+        with _LOCK:
+            stale = [k for k in _INSPECT_CACHE if k not in seen_cids]
+            for k in stale:
+                del _INSPECT_CACHE[k]
+        return inspected
+
+    raise ScanUnavailable("Docker container state inconsistent")
 
 
 def _scan_containers_collection(client) -> list[tuple[dict, str, str, dict, str | None]]:

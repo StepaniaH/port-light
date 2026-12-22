@@ -3513,14 +3513,14 @@ def test_scan_compose_tree_mid_walk_file_creation_never_poisons_cache(tmp_path, 
     scan3 = cs.scan_compose_tree(str(tmp_path))
     assert {8123, 8124} <= {p.port for p in scan3.ports}
 
-    # 3. Persistent mid-scan mutation on both attempts returns fresher result without caching.
+    # 3. Persistent mid-scan mutation across all 3 attempts fails closed without caching.
     cs.clear_cache()
     counter = {"n": 0}
     real_uncached = cs._compose_doc_uncached
 
     def mutate_on_read(filepath, *args, **kwargs):
         result = real_uncached(filepath, *args, **kwargs)
-        if os.path.basename(str(filepath)) == "compose.yaml" and counter["n"] < 2:
+        if os.path.basename(str(filepath)) == "compose.yaml" and counter["n"] < 3:
             counter["n"] += 1
             port = 8130 + counter["n"]
             compose_file = app / "compose.yaml"
@@ -3534,14 +3534,197 @@ def test_scan_compose_tree_mid_walk_file_creation_never_poisons_cache(tmp_path, 
 
     monkeypatch.setattr(cs, "_compose_doc_uncached", mutate_on_read)
     raced = cs.scan_compose_tree(str(tmp_path))
-    assert counter["n"] == 2
-    assert 8131 in {p.port for p in raced.ports}
+    assert counter["n"] == 3
+    assert raced.incomplete is True
     assert cs._TREE_CACHE == {}
 
-    # Next clean scan reads the latest content (8132) and populates cache.
+    # Next clean scan reads the latest content (8133) and populates cache.
     clean = cs.scan_compose_tree(str(tmp_path))
-    assert 8132 in {p.port for p in clean.ports}
+    assert clean.incomplete is False
+    assert 8133 in {p.port for p in clean.ports}
     assert len(cs._TREE_CACHE) == 1
+
+    # 4. Unrelated temp/log file churn inside a stack dir must NOT mark the scan incomplete
+    # or force a cache miss.
+    cs.clear_cache()
+    noise_writes = {"n": 0}
+
+    def write_unrelated_noise(filepath, *args, **kwargs):
+        result = real_uncached(filepath, *args, **kwargs)
+        if os.path.basename(str(filepath)) == "compose.yaml":
+            noise_writes["n"] += 1
+            (app / f"noise-{noise_writes['n']}.log").write_text("tick\n", encoding="utf-8")
+            (app / "app.log.tmp").write_text(f"{noise_writes['n']}\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(cs, "_compose_doc_uncached", write_unrelated_noise)
+    noisy = cs.scan_compose_tree(str(tmp_path))
+    assert noisy.incomplete is False
+    assert noise_writes["n"] == 1
+    assert 8133 in {p.port for p in noisy.ports}
+    assert len(cs._TREE_CACHE) == 1
+
+    # Additional unrelated file writes keep the cached Compose tree valid (0 re-parses).
+    (app / "db.sqlite-journal").write_text("wal", encoding="utf-8")
+    cached_noisy = cs.scan_compose_tree(str(tmp_path))
+    assert cached_noisy.incomplete is False
+    assert noise_writes["n"] == 1
+    assert 8133 in {p.port for p in cached_noisy.ports}
+
+
+def test_scan_compose_tree_fails_closed_on_subdir_metadata_eio(tmp_path, monkeypatch):
+    import errno
+    from backend import compose_scanner as cs
+
+    monkeypatch.setattr(cs, "_TREE_CACHE", {})
+    sub = tmp_path / "svc"
+    sub.mkdir()
+    (sub / "compose.yaml").write_text(
+        "services:\n  web:\n    ports: ['8210:80']\n", encoding="utf-8",
+    )
+
+    fault = {"active": True}
+    real_scandir = os.scandir
+
+    class _FaultyEntry:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+            self.name = wrapped.name
+            self.path = wrapped.path
+
+        def is_symlink(self):
+            return self._wrapped.is_symlink()
+
+        def is_dir(self, *, follow_symlinks=True):
+            if fault["active"] and self.name == "svc":
+                raise OSError(errno.EIO, "I/O error")
+            return self._wrapped.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, *, follow_symlinks=True):
+            return self._wrapped.is_file(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks=True):
+            return self._wrapped.stat(follow_symlinks=follow_symlinks)
+
+    class _FaultyScandir:
+        def __init__(self, path):
+            self._cm = real_scandir(path)
+
+        def __enter__(self):
+            return [_FaultyEntry(e) for e in self._cm.__enter__()]
+
+        def __exit__(self, *args):
+            return self._cm.__exit__(*args)
+
+    monkeypatch.setattr(cs.os, "scandir", lambda path: _FaultyScandir(path))
+
+    failed = cs.scan_compose_tree(str(tmp_path))
+    assert failed.incomplete is True
+    assert cs._TREE_CACHE == {}
+
+    # Once EIO clears, next scan succeeds and discovers 8210 WITHOUT manually clearing caches.
+    fault["active"] = False
+    recovered = cs.scan_compose_tree(str(tmp_path))
+    assert recovered.incomplete is False
+    assert 8210 in {p.port for p in recovered.ports}
+    assert len(cs._TREE_CACHE) == 1
+
+    # Re-injecting EIO after the cache is warm must also fail closed (not return stale cache).
+    fault["active"] = True
+    failed_warm = cs.scan_compose_tree(str(tmp_path))
+    assert failed_warm.incomplete is True
+    assert cs._TREE_CACHE == {}
+    fault["active"] = False
+
+
+def test_scan_compose_tree_ns_mode_single_observation_fails_closed_on_eio(tmp_path, monkeypatch):
+    import errno
+    from backend import compose_scanner as cs
+
+    monkeypatch.setattr(cs, "_TREE_CACHE", {})
+    host_ns = tmp_path / "host_netns"
+    host_ns.write_text("", encoding="utf-8")
+    ns_target = tmp_path / "MyNet"
+    os.symlink(host_ns, ns_target)
+
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "compose.yaml").write_text(
+        "services:\n"
+        "  svc:\n"
+        f"    network_mode: 'ns:{ns_target}'\n"
+        "    expose:\n"
+        "      - '8333'\n",
+        encoding="utf-8",
+    )
+
+    real_stat = os.stat
+    real_lstat = os.lstat
+    fault = {"eio": True, "stat_calls": 0}
+
+    def hooked_stat(path, *args, **kwargs):
+        spath = os.fspath(path)
+        if spath == "/proc/1/ns/net":
+            return real_stat(host_ns, *args, **kwargs)
+        if spath == str(ns_target):
+            fault["stat_calls"] += 1
+            if fault["eio"]:
+                raise OSError(errno.EIO, "I/O error")
+        return real_stat(path, *args, **kwargs)
+
+    def hooked_lstat(path, *args, **kwargs):
+        spath = os.fspath(path)
+        if spath == "/proc/1/ns/net":
+            return real_lstat(host_ns, *args, **kwargs)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", hooked_stat)
+    monkeypatch.setattr(os, "lstat", hooked_lstat)
+
+    failed = cs.scan_compose_tree(str(app))
+    assert failed.incomplete is True
+    assert cs._TREE_CACHE == {}
+
+    # Heal EIO and rescan WITHOUT clearing caches: must immediately detect 8333.
+    fault["eio"] = False
+    fault["stat_calls"] = 0
+    recovered = cs.scan_compose_tree(str(app))
+    assert recovered.incomplete is False
+    assert 8333 in {p.port for p in recovered.ports}
+    assert len(cs._TREE_CACHE) == 1
+    # Single observation during parsing + 1 validation check = 2 total (never 3+ from double stat).
+    assert fault["stat_calls"] == 2
+
+    # Mid-scan ns_target change between two services in the same compose file must fail closed.
+    cs.clear_cache()
+    other_ns = tmp_path / "other_netns"
+    other_ns.write_text("", encoding="utf-8")
+    (app / "compose.yaml").write_text(
+        "services:\n"
+        "  svc1:\n"
+        f"    network_mode: 'ns:{ns_target}'\n"
+        "    expose: ['8333']\n"
+        "  svc2:\n"
+        f"    network_mode: 'ns:{ns_target}'\n"
+        "    expose: ['8334']\n",
+        encoding="utf-8",
+    )
+    flips = {"count": 0}
+    prev_hooked_stat = hooked_stat
+
+    def flipping_stat(path, *args, **kwargs):
+        spath = os.fspath(path)
+        if spath == str(ns_target):
+            flips["count"] += 1
+            if flips["count"] == 2:
+                ns_target.unlink()
+                os.symlink(other_ns, ns_target)
+        return prev_hooked_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", flipping_stat)
+    inconsistent = cs.scan_compose_tree(str(app))
+    assert inconsistent.incomplete is True
+    assert cs._TREE_CACHE == {}
 
 
 def test_scan_compose_tree_cache_invalidates_on_ns_mode_target_change(tmp_path, monkeypatch):
@@ -3710,17 +3893,70 @@ def test_scan_containers_rejects_mismatched_summary_and_attrs_from_cache(monkeyp
     monkeypatch.setattr(ds, "_NET_DRIVER", {})
     monkeypatch.setattr(ds, "_docker_client", lambda: client)
 
-    # Scan 1: list saw running, inspect saw exited -> must NOT cache under running fingerprint!
+    # Scan 1: list saw running, inspect #1 saw exited, retry #2 sees running -> succeeds on first scan!
     scan1 = ds.scan_containers()
-    assert scan1[0].status == "exited"
-    assert cid not in ds._INSPECT_CACHE
-
-    # Scan 2: container is running again with identical summary -> must re-inspect and find 8443!
-    scan2 = ds.scan_containers()
     assert len(client.api.inspect_calls) == 2
-    assert scan2[0].status == "running"
-    assert any(p.host_port == 8443 and p.host_ip == "192.168.1.80" for p in scan2[0].ports)
+    assert scan1[0].status == "running"
+    assert any(p.host_port == 8443 and p.host_ip == "192.168.1.80" for p in scan1[0].ports)
     assert cid in ds._INSPECT_CACHE
+
+    # Persistent contradiction (empty {}, mismatched port, or persistent exited) must fail closed.
+    from backend import degradations
+    for bad_attrs in (
+        {},
+        exited_attrs,
+        make_attrs(
+            cid, "gw", status="running", pid=900,
+            net_ports={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8444"}]},
+            networks={"lan": {"NetworkID": "net-lan", "IPAddress": "192.168.1.80", "GlobalIPv6Address": ""}},
+        ),
+    ):
+        ds.clear_caches()
+        degradations.reset()
+        bad_calls = {"n": 0}
+
+        class BadLowLevelApi:
+            def containers(self, **_kwargs):
+                return [make_summary(
+                    cid, "gw", state="running",
+                    ports=[{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8443, "Type": "tcp"}],
+                    networks={"lan": {"NetworkID": "net-lan", "IPAddress": "192.168.1.80", "GlobalIPv6Address": ""}},
+                )]
+
+            def inspect_container(self, _target_cid):
+                bad_calls["n"] += 1
+                return bad_attrs
+
+        bad_client = SimpleNamespace(
+            api=BadLowLevelApi(),
+            networks=FakeNetworks(),
+        )
+        bad_client.containers = ContainerCollection(client=bad_client)
+        monkeypatch.setattr(ds, "_docker_client", lambda: bad_client)
+        with pytest.raises(ds.ScanUnavailable):
+            ds.scan_containers()
+        assert bad_calls["n"] == 2
+        assert ds._INSPECT_CACHE == {}
+        assert any(d["source"] == "docker" for d in degradations.recent())
+
+    # Active host-net container whose inspect contradicts list (empty {} or exited) also fails closed.
+    host_cid = "hst111111111111222222222222"
+    for bad_host_attrs in ({}, make_attrs(host_cid, "hostsvc", status="exited", network_mode="host")):
+        ds.clear_caches()
+
+        class BadHostApi:
+            def containers(self, **_kwargs):
+                return [make_summary(host_cid, "hostsvc", state="running", ports=[], network_mode="host")]
+
+            def inspect_container(self, _target_cid):
+                return bad_host_attrs
+
+        bad_host_client = SimpleNamespace(api=BadHostApi(), networks=FakeNetworks())
+        bad_host_client.containers = ContainerCollection(client=bad_host_client)
+        monkeypatch.setattr(ds, "_docker_client", lambda: bad_host_client)
+        with pytest.raises(ds.ScanUnavailable):
+            ds.scan_containers()
+        assert ds._INSPECT_CACHE == {}
 
     # Unit-check _summary_matches_attrs directly on every consistency dimension.
     row = make_summary(

@@ -604,6 +604,9 @@ def _read_comm(proc_root: str, pid: str) -> str:
     return text.splitlines()[0].strip()[:32] if text else ""
 
 
+_HOST_NETNS_PATHS = ("/host/proc/1/ns/net", "/proc/1/ns/net")
+
+
 def is_host_netns_mode(mode: str | None) -> bool:
     """True for ``host`` and ``ns:`` paths that are the host network namespace."""
     text = (mode or "").strip()
@@ -616,9 +619,13 @@ def is_host_netns_mode(mode: str | None) -> bool:
         return False
     if path in ("/proc/1/ns/net", "/host/proc/1/ns/net"):
         return True
-    for host in ("/host/proc/1/ns/net", "/proc/1/ns/net"):
+    try:
+        target_stat = os.stat(path)
+    except OSError:
+        return False
+    for host in _HOST_NETNS_PATHS:
         try:
-            if os.path.exists(path) and os.path.exists(host) and os.path.samestat(os.stat(path), os.stat(host)):
+            if os.path.samestat(target_stat, os.stat(host)):
                 return True
         except OSError:
             continue

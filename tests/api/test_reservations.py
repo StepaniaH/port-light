@@ -396,9 +396,7 @@ def test_e2e_mid_scan_macvlan_transition_blocks_suggest_and_reservation(monkeypa
     monkeypatch.setattr(main, "scan_containers", ds.scan_containers)
 
     with TestClient(main.app) as client:
-        # Startup scan hit the running->exited inspect race. Next scan sees container running again.
-        assert calls["inspect"] == 1
-        main._monitor.refresh()
+        # Startup scan hit running->exited inspect race and retried immediately on FIRST snapshot!
         assert calls["inspect"] == 2
         assert client.get("/api/ports/8443").json()["status"] == "used"
         suggest = client.get("/api/ports/suggest", params={"start": 8443, "end": 8443})
@@ -412,6 +410,270 @@ def test_e2e_mid_scan_macvlan_transition_blocks_suggest_and_reservation(monkeypa
         assert res.status_code == 200
         assert res.json()["ports"] == []
         assert res.json()["reserved"] == []
+    assert port_store.get_manual_ports() == []
+
+
+@pytest.mark.parametrize("bad_kind", ["empty", "wrong_port"])
+def test_e2e_docker_contradictory_inspect_fails_closed_on_first_snapshot(monkeypatch, bad_kind):
+    from docker.models.containers import ContainerCollection
+    from backend import docker_scanner as ds
+
+    cid = "bad111111111111222222222222"
+    summary = {
+        "Id": cid,
+        "Names": ["/api"],
+        "State": "running",
+        "Status": "Up 1 minute",
+        "Created": 1700000000,
+        "Ports": [{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8443, "Type": "tcp"}],
+        "HostConfig": {"NetworkMode": "bridge"},
+        "NetworkSettings": {"Networks": {}},
+        "Labels": {},
+    }
+    bad_attrs = {} if bad_kind == "empty" else {
+        "Id": cid,
+        "Name": "/api",
+        "State": {"Status": "running", "Running": True, "Pid": 4201},
+        "Config": {"Image": "nginx:alpine", "Labels": {}, "ExposedPorts": {}, "Env": []},
+        "HostConfig": {
+            "NetworkMode": "bridge",
+            "PortBindings": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8444"}]},
+        },
+        "NetworkSettings": {
+            "Ports": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8444"}]},
+            "Networks": {},
+        },
+    }
+
+    class FakeLowLevelApi:
+        def containers(self, **_kwargs):
+            return [summary]
+
+        def inspect_container(self, target_cid):
+            assert target_cid == cid
+            return bad_attrs
+
+    class FakeClient:
+        def __init__(self):
+            self.api = FakeLowLevelApi()
+            self.containers = ContainerCollection(client=self)
+
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {})
+    monkeypatch.setattr(ds, "_LAST_PUBLISH", {})
+    monkeypatch.setattr(ds, "_NET_DRIVER", {})
+    monkeypatch.setattr(ds, "_docker_client", lambda: FakeClient())
+    monkeypatch.setattr(main, "scan_containers", ds.scan_containers)
+
+    with TestClient(main.app) as client:
+        ports_body = client.get("/api/ports").json()
+        assert ports_body["summary"]["scan_complete"] is False
+        assert ports_body["summary"]["sources"]["docker"] == "failed"
+        assert client.get("/api/ports/suggest", params={"start": 8443, "end": 8443}).status_code == 503
+        res = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8443, "end": 8443},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res.status_code == 503
+    assert port_store.get_manual_ports() == []
+
+
+def test_e2e_continuous_compose_churn_fails_closed_and_ignores_unrelated_noise(monkeypatch, compose_dir):
+    import os
+    from backend import compose_scanner as cs
+
+    cs.clear_cache()
+    app_dir = compose_dir / "churn"
+    app_dir.mkdir()
+
+    writes = {"n": 0, "mode": "compose"}
+    real_record_dir = cs._record_dir
+
+    def race_record_dir(path, *args, **kwargs):
+        if os.path.abspath(os.fspath(path)) == os.path.abspath(str(app_dir)):
+            if writes["mode"] == "compose" and writes["n"] < 3:
+                writes["n"] += 1
+                port = 8122 + writes["n"]  # 8123, 8124, 8125
+                (app_dir / f"compose.p{port}.yaml").write_text(
+                    f"services:\n  svc{port}:\n    ports: ['{port}:80']\n", encoding="utf-8",
+                )
+            elif writes["mode"] == "noise":
+                writes["n"] += 1
+                (app_dir / "noise.log").write_text(f"log-{writes['n']}\n", encoding="utf-8")
+                (app_dir / "temp.tmp").write_text(f"tmp-{writes['n']}\n", encoding="utf-8")
+        return real_record_dir(path, *args, **kwargs)
+
+    monkeypatch.setattr(cs, "_record_dir", race_record_dir)
+    monkeypatch.setenv("COMPOSE_SCAN_DIR", str(compose_dir))
+    monkeypatch.setattr(main, "scan_compose_tree", cs.scan_compose_tree)
+
+    with TestClient(main.app) as client:
+        # All 3 retry attempts hit new Compose file creations -> must fail closed (503).
+        ports_body = client.get("/api/ports").json()
+        assert ports_body["summary"]["scan_complete"] is False
+        assert ports_body["summary"]["sources"]["compose"] == "failed"
+        assert client.get("/api/ports/suggest", params={"start": 8124, "end": 8125}).status_code == 503
+        res = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8124, "end": 8125},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res.status_code == 503
+
+        # Switch to unrelated log/tmp file churn -> scan must stay complete and detect 8123..8125!
+        writes["mode"] = "noise"
+        main._monitor.refresh()
+        healthy = client.get("/api/ports").json()
+        assert healthy["summary"]["scan_complete"] is True
+        assert healthy["summary"]["sources"]["compose"] == "ok"
+        assert client.get("/api/ports/suggest", params={"start": 8123, "end": 8125}).json()["ports"] == []
+    assert port_store.get_manual_ports() == []
+
+
+def test_e2e_compose_subdir_eio_fails_closed_and_recovers_without_cache_clear(monkeypatch, compose_dir):
+    import errno
+    import os
+    from backend import compose_scanner as cs
+
+    cs.clear_cache()
+    sub = compose_dir / "svc"
+    sub.mkdir()
+    (sub / "compose.yaml").write_text(
+        "services:\n  web:\n    ports: ['8210:80']\n", encoding="utf-8",
+    )
+
+    fault = {"active": True}
+    real_scandir = os.scandir
+
+    class _FaultyEntry:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+            self.name = wrapped.name
+            self.path = wrapped.path
+
+        def is_symlink(self):
+            return self._wrapped.is_symlink()
+
+        def is_dir(self, *, follow_symlinks=True):
+            if fault["active"] and os.path.abspath(self.path) == os.path.abspath(str(sub)):
+                raise OSError(errno.EIO, "I/O error")
+            return self._wrapped.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, *, follow_symlinks=True):
+            return self._wrapped.is_file(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks=True):
+            return self._wrapped.stat(follow_symlinks=follow_symlinks)
+
+    class _FaultyScandir:
+        def __init__(self, path):
+            self._cm = real_scandir(path)
+
+        def __enter__(self):
+            return [_FaultyEntry(e) for e in self._cm.__enter__()]
+
+        def __exit__(self, *args):
+            return self._cm.__exit__(*args)
+
+    monkeypatch.setattr(cs.os, "scandir", lambda path: _FaultyScandir(path))
+    monkeypatch.setenv("COMPOSE_SCAN_DIR", str(compose_dir))
+    monkeypatch.setattr(main, "scan_compose_tree", cs.scan_compose_tree)
+
+    with TestClient(main.app) as client:
+        body = client.get("/api/ports").json()
+        assert body["summary"]["scan_complete"] is False
+        assert body["summary"]["sources"]["compose"] == "failed"
+        res_eio = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8210, "end": 8210},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res_eio.status_code == 503
+
+        # Heal EIO and refresh WITHOUT clearing caches: 8210 must be detected and blocked.
+        fault["active"] = False
+        main._monitor.refresh()
+        healed = client.get("/api/ports").json()
+        assert healed["summary"]["scan_complete"] is True
+        assert client.get("/api/ports/8210").json()["status"] == "configured"
+        res_ok = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8210, "end": 8210},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res_ok.status_code == 200
+        assert res_ok.json()["ports"] == []
+    assert port_store.get_manual_ports() == []
+
+
+def test_e2e_compose_ns_mode_eio_fails_closed_and_recovers_without_cache_clear(monkeypatch, compose_dir):
+    import errno
+    import os
+    from backend import compose_scanner as cs
+
+    cs.clear_cache()
+    host_ns = compose_dir / "host_netns"
+    host_ns.write_text("", encoding="utf-8")
+    ns_target = compose_dir / "MyNet"
+    os.symlink(host_ns, ns_target)
+    stack_dir = compose_dir / "stacks"
+    stack_dir.mkdir()
+    (stack_dir / "compose.yaml").write_text(
+        "services:\n"
+        "  svc:\n"
+        f"    network_mode: 'ns:{ns_target}'\n"
+        "    expose:\n"
+        "      - '8333'\n",
+        encoding="utf-8",
+    )
+
+    real_stat = os.stat
+    real_lstat = os.lstat
+    fault = {"eio": True}
+
+    def hooked_stat(path, *args, **kwargs):
+        spath = os.fspath(path)
+        if spath == "/proc/1/ns/net":
+            return real_stat(host_ns, *args, **kwargs)
+        if spath == str(ns_target) and fault["eio"]:
+            raise OSError(errno.EIO, "I/O error")
+        return real_stat(path, *args, **kwargs)
+
+    def hooked_lstat(path, *args, **kwargs):
+        spath = os.fspath(path)
+        if spath == "/proc/1/ns/net":
+            return real_lstat(host_ns, *args, **kwargs)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", hooked_stat)
+    monkeypatch.setattr(os, "lstat", hooked_lstat)
+    monkeypatch.setenv("COMPOSE_SCAN_DIR", str(stack_dir))
+    monkeypatch.setattr(main, "scan_compose_tree", cs.scan_compose_tree)
+
+    with TestClient(main.app) as client:
+        body = client.get("/api/ports").json()
+        assert body["summary"]["scan_complete"] is False
+        assert body["summary"]["sources"]["compose"] == "failed"
+        res_eio = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8333, "end": 8333},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res_eio.status_code == 503
+
+        # Heal EIO and refresh WITHOUT clearing caches: 8333 must be detected and blocked.
+        fault["eio"] = False
+        main._monitor.refresh()
+        healed = client.get("/api/ports").json()
+        assert healed["summary"]["scan_complete"] is True
+        assert client.get("/api/ports/8333").json()["status"] == "configured"
+        res_ok = client.post(
+            "/api/reservations",
+            json={"count": 1, "start": 8333, "end": 8333},
+            headers={"Idempotency-Key": secrets.token_urlsafe(32)},
+        )
+        assert res_ok.status_code == 200
+        assert res_ok.json()["ports"] == []
     assert port_store.get_manual_ports() == []
 
 
