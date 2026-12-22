@@ -5,8 +5,8 @@ import './helpers/env.mjs';
 
 const version = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8').match(/\?v=(\d+)/)[1];
 const { S } = await import('../js/state.js?v=' + version);
-const { renderDetail, showPortDetail, syncOpenDetail, unlockHidden } = await import('../js/detail.js?v=' + version);
-const { portFromList } = await import('../js/grid.js?v=' + version);
+const { configureDetail, renderDetail, showPortDetail, syncOpenDetail, unlockHidden } = await import('../js/detail.js?v=' + version);
+const { portFromList, render } = await import('../js/grid.js?v=' + version);
 const detail = document.getElementById('detail-content');
 const PEER = 'abcdef123456';
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -430,4 +430,439 @@ test('port history ignores mismatched port payloads and prototype state keys', a
   assert.equal(protoHistory.hidden, false);
   assert.match(protoHistory.innerHTML, /constructor/);
   assert.doesNotMatch(protoHistory.innerHTML, /function Object/);
+});
+
+test('syncOpenDetail is a no-op on polls where the inspected port did not change', async () => {
+  S.route = { name: 'port', port: 45000, hostId: 'local' };
+  S.selectedPort = 45000;
+  S.selectedHostId = 'local';
+  S.currentData = {
+    ports: [row(45000)],
+    summary: { scan_complete: true, stale: false, hidden_locked: false },
+  };
+  let historyCalls = 0;
+  globalThis.fetch = async url => {
+    if (String(url).includes('/history')) {
+      historyCalls += 1;
+      return { ok: true, json: async () => ({ port: 45000, events: [{ ts: 1700000000, state: 'used', holders: ['app'] }] }) };
+    }
+    return { ok: false, status: 404 };
+  };
+  showPortDetail(45000);
+  await flush();
+  assert.equal(historyCalls, 1);
+  const headingBefore = detail.querySelector('h2');
+  const historyBefore = detail.querySelector('#detail-history');
+  assert.ok(headingBefore);
+  assert.equal(historyBefore.hidden, false);
+
+  // Another port appears on poll while port 45000 itself is unchanged.
+  S.currentData = {
+    ports: [row(45000), row(45001)],
+    summary: { scan_complete: true, stale: false, hidden_locked: false },
+  };
+  syncOpenDetail();
+  await flush();
+  assert.equal(detail.querySelector('h2'), headingBefore, 'detail DOM must not be rebuilt on no-op poll');
+  assert.equal(historyCalls, 1, 'history must not be re-fetched on no-op poll');
+
+  // When port 45000 updates, previous history stays visible while fresh history loads in background.
+  let resolveFreshHistory;
+  globalThis.fetch = url => {
+    if (String(url).includes('/history')) {
+      historyCalls += 1;
+      return new Promise(resolve => { resolveFreshHistory = resolve; });
+    }
+    return Promise.resolve({ ok: false, status: 404 });
+  };
+  S.currentData = {
+    ports: [{ ...row(45000), manual_label: 'renamed-demo' }],
+    summary: { scan_complete: true, stale: false, hidden_locked: false },
+  };
+  syncOpenDetail();
+  const pendingHistory = detail.querySelector('#detail-history');
+  assert.ok(pendingHistory);
+  assert.equal(pendingHistory.hasAttribute('hidden'), false, 'history stays visible while refreshing same port');
+  assert.match(pendingHistory.innerHTML, /app/);
+  assert.match(detail.innerHTML, /renamed-demo/);
+
+  resolveFreshHistory({
+    ok: true,
+    json: async () => ({ port: 45000, events: [{ ts: 1700000060, state: 'configured', holders: ['new-holder'] }] }),
+  });
+  await flush();
+  assert.match(detail.querySelector('#detail-history').innerHTML, /new-holder/);
+  assert.equal(historyCalls, 2);
+});
+
+test('renderDetail keeps desktop focus on .port-cell and #search, but focuses closeBtn in mobile modal', () => {
+  const prevMatchMedia = window.matchMedia;
+  const panel = document.getElementById('detail-panel');
+  const prevContains = panel.classList.contains;
+  try {
+    globalThis.fetch = async () => ({ ok: false });
+    panel.classList.contains = cls => cls === 'hidden';
+
+    // Desktop with focused .port-cell: preserve focus for arrow-key grid browsing.
+    window.matchMedia = () => ({ matches: false });
+    const cell = document.createElement('button');
+    cell.setAttribute('class', 'port-cell used');
+    cell.focus();
+    renderDetail(row(45000));
+    assert.equal(document.activeElement, cell, 'desktop focus stays on .port-cell');
+
+    // Desktop with focused #search: preserve focus on #search.
+    const search = document.createElement('input');
+    search.setAttribute('id', 'search');
+    search.focus();
+    renderDetail(row(45000));
+    assert.equal(document.activeElement, search, 'desktop focus stays on #search');
+
+    // Desktop with no external grid/search focus: focus closeBtn.
+    document.activeElement = null;
+    renderDetail(row(45000));
+    assert.equal(document.activeElement, detail.querySelector('[data-close-detail]'));
+
+    // Mobile modal overlay (<= 900px): always focus closeBtn even if .port-cell had focus.
+    window.matchMedia = q => ({ matches: q.includes('900px') });
+    cell.focus();
+    renderDetail(row(45000));
+    assert.equal(document.activeElement, detail.querySelector('[data-close-detail]'));
+  } finally {
+    window.matchMedia = prevMatchMedia;
+    panel.classList.contains = prevContains;
+  }
+});
+
+test('renderDetail omits empty action-row when no port UI links are configured', () => {
+  globalThis.fetch = async () => ({ ok: false });
+  S.meta = { ui_links: [] };
+  S.selectedHostId = 'local';
+  renderDetail(row(45000));
+  const localRows = detail.querySelectorAll('.action-row');
+  assert.equal(localRows.length, 1, 'only the Hide/Delete action row renders on local');
+  assert.ok(localRows[0].querySelector('[data-hide-port]'));
+
+  S.selectedHostId = PEER;
+  renderDetail(row(45000));
+  assert.equal(detail.querySelectorAll('.action-row').length, 0, 'no empty action-row on remote peer');
+});
+
+test('multi-host slow-local / fast-peer switch isolates host rows, summary, and dirty-tracked label drafts', async () => {
+  const peerData = {
+    ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'REMOTE-ONLY' }],
+    summary: { scan_complete: true, used: 0, configured: 1, free: 99 },
+  };
+  const localData = {
+    ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'LOCAL-ONLY' }],
+    summary: { scan_complete: true, used: 0, configured: 1, free: 99 },
+  };
+  S.hostCatalog = {
+    local: { id: 'local', name: 'Hub', local: true },
+    peers: [{ id: PEER, name: 'Peer 1' }],
+  };
+  S.hostMaps = { [PEER]: { data: peerData } };
+  S.focusHostId = PEER;
+  S.selectedHostId = PEER;
+  S.selectedPort = 8080;
+  S.route = { name: 'port', port: 8080, hostId: PEER };
+
+  const pendingFetches = [];
+  globalThis.fetch = url => new Promise(resolve => { pendingFetches.push({ url: String(url), resolve }); });
+
+  // 1. Peer finishes first and user opens peer1:8080.
+  render();
+  syncOpenDetail();
+  assert.equal(S.currentData, peerData);
+  assert.match(detail.innerHTML, /REMOTE-ONLY/);
+  assert.equal(detail.querySelector('[data-label-form]'), null);
+  assert.equal(detail.querySelector('[data-hide-port]'), null);
+  assert.equal(detail.querySelector('[data-delete-port]'), null);
+
+  // 2. User returns to unloaded local and opens port 8080 (e.g. via #search Enter) before local finishes loading.
+  S.focusHostId = 'local';
+  S.selectedHostId = 'local';
+  S.selectedPort = 8080;
+  S.route = { name: 'port', port: 8080, hostId: 'local' };
+  render();
+  assert.equal(S.currentData, null, 'unloaded local must clear S.currentData instead of reusing peer data');
+  assert.equal(portFromList(8080, 'local'), null, 'portFromList(8080, local) must not fall back to peer S.currentData');
+  const summaryEl = document.getElementById('summary');
+  assert.doesNotMatch(summaryEl.innerHTML, />99</, 'summary must not paint previous peer counts under unloaded local');
+
+  showPortDetail(8080, portFromList(8080, 'local'));
+  assert.match(detail.innerHTML, /detail\.loading/, 'unloaded local port shows pending loading state');
+  assert.doesNotMatch(detail.innerHTML, /REMOTE-ONLY/, 'peer manual label must never bleed into local drawer');
+  assert.equal(detail.querySelector('[data-label-form]'), null, 'pending local drawer exposes no label editor');
+  assert.equal(detail.querySelector('[data-hide-port]'), null, 'pending local drawer exposes no hide button');
+  assert.equal(detail.querySelector('[data-delete-port]'), null, 'pending local drawer exposes no delete button');
+  assert.ok(
+    pendingFetches.some(f => f.url === '/api/hosts/local/ports/8080?include_hidden=true'),
+    'fetches strictly from local host endpoint',
+  );
+
+  // 3. Local occupancy finally arrives -> drawer renders LOCAL-ONLY across title, manual box, and input value.
+  S.hostMaps.local = { data: localData };
+  render();
+  syncOpenDetail();
+  assert.equal(S.currentData, localData);
+  assert.match(detail.innerHTML, /class="detail-sub">LOCAL-ONLY</);
+  assert.match(detail.innerHTML, /<div class="info-box"><span class="info-name">detail\.manual<\/span> — LOCAL-ONLY<\/div>/);
+  assert.match(detail.innerHTML, /data-other-host="abcdef123456"[^>]*>[\s\S]*?REMOTE-ONLY/);
+  const form = detail.querySelector('[data-label-form]');
+  assert.ok(form);
+  assert.equal(form.getAttribute('data-label-host'), 'local');
+  assert.equal(form.getAttribute('data-label-form'), '8080');
+  const input = detail.querySelector('[data-label-input]');
+  assert.ok(input);
+  assert.equal(input.value, 'LOCAL-ONLY');
+  assert.equal(input.getAttribute('data-dirty'), null);
+
+  // 4. Server-side rename (without local user input) updates input.value instead of reverting to old value.
+  S.hostMaps.local = {
+    data: {
+      ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'SERVER-UPDATED' }],
+      summary: localData.summary,
+    },
+  };
+  syncOpenDetail();
+  const afterServerRename = detail.querySelector('[data-label-input]');
+  assert.equal(afterServerRename.value, 'SERVER-UPDATED');
+  assert.equal(afterServerRename.getAttribute('data-dirty'), null);
+
+  // 5. Genuine user typing sets data-dirty and survives multiple background polls on local:8080.
+  afterServerRename.focus();
+  afterServerRename.value = 'MY-DRAFT';
+  afterServerRename.dispatchEvent({ type: 'input' });
+  assert.equal(afterServerRename.getAttribute('data-dirty'), 'true');
+
+  S.hostMaps.local = {
+    data: {
+      ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'SERVER-UPDATED', process: 'poll-1' }],
+      summary: localData.summary,
+    },
+  };
+  syncOpenDetail();
+  const afterPoll1 = detail.querySelector('[data-label-input]');
+  assert.equal(afterPoll1.value, 'MY-DRAFT', 'first background poll preserves genuine user draft');
+  assert.equal(afterPoll1.getAttribute('data-dirty'), 'true', 'data-dirty persists across re-render');
+
+  S.hostMaps.local = {
+    data: {
+      ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'SERVER-UPDATED', process: 'poll-2' }],
+      summary: localData.summary,
+    },
+  };
+  syncOpenDetail();
+  const afterPoll2 = detail.querySelector('[data-label-input]');
+  assert.equal(afterPoll2.value, 'MY-DRAFT', 'second background poll still preserves genuine user draft');
+  assert.equal(afterPoll2.getAttribute('data-dirty'), 'true');
+
+  // 6. Successful save clears data-dirty so later server updates flow into the input again.
+  let tickCalls = 0;
+  configureDetail({ refresh: () => { tickCalls += 1; }, loadPorts: null });
+  globalThis.fetch = async (url, opts = {}) => {
+    if (opts.method === 'PATCH') return { ok: true, status: 200 };
+    return { ok: false, status: 404 };
+  };
+  const submitForm = detail.querySelector('[data-label-form]');
+  submitForm.dispatchEvent({ type: 'submit', preventDefault() {} });
+  await flush();
+  assert.equal(tickCalls, 1);
+  assert.equal(detail.querySelector('[data-label-input]').getAttribute('data-dirty'), null);
+
+  S.hostMaps.local = {
+    data: {
+      ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'AFTER-SAVE' }],
+      summary: localData.summary,
+    },
+  };
+  syncOpenDetail();
+  assert.equal(detail.querySelector('[data-label-input]').value, 'AFTER-SAVE');
+  configureDetail({ refresh: undefined, loadPorts: undefined });
+});
+
+test('unlockHidden never assigns local data to S.currentData when focused peer fails to load', async () => {
+  sessionStorage.removeItem('port-light-hidden-unlock');
+  S.hostCatalog = {
+    local: { id: 'local', name: 'Hub', local: true },
+    peers: [{ id: PEER, name: 'Peer Box' }],
+  };
+  S.focusHostId = PEER;
+  S.currentData = null;
+  S.showHidden = false;
+  S.hiddenUnlock = '';
+
+  const pwdInput = document.getElementById('unhide-password');
+  pwdInput.value = 'valid-local-secret';
+  globalThis.fetch = async url => {
+    if (String(url).includes('/api/hosts/' + PEER + '/ports')) {
+      return { ok: false, status: 502 };
+    }
+    return new Response(JSON.stringify({
+      ports: [{ port: 8443, status: 'used', is_hidden: true, process: 'local-admin' }],
+      summary: { hidden_locked: false, scan_complete: true, used: 1, configured: 0, free: 99, hidden: 1 },
+    }));
+  };
+  await unlockHidden();
+  assert.equal(S.hostMaps.local?.data?.ports?.[0]?.port, 8443);
+  assert.equal(S.currentData, null, 'S.currentData must stay null when focused peer has no data');
+});
+
+test('delayed port detail response cannot overwrite list-rendered row or dirty label draft', async () => {
+  const localData = {
+    ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'LOCAL-ONLY' }],
+    summary: { scan_complete: true, used: 0, configured: 1, free: 99 },
+  };
+  S.hostCatalog = {
+    local: { id: 'local', name: 'Hub', local: true },
+    peers: [{ id: PEER, name: 'Peer 1' }],
+  };
+  S.hostMaps = {};
+  S.focusHostId = 'local';
+  S.selectedHostId = 'local';
+  S.selectedPort = 8080;
+  S.route = { name: 'port', port: 8080, hostId: 'local' };
+
+  let resolveDelayedPort;
+  globalThis.fetch = url => {
+    if (String(url).includes('/history')) {
+      return Promise.resolve({ ok: true, json: async () => ({ events: [] }) });
+    }
+    return new Promise(resolve => { resolveDelayedPort = resolve; });
+  };
+
+  // 1. Open unloaded local:8080 -> fires single-port request.
+  showPortDetail(8080);
+  assert.equal(typeof resolveDelayedPort, 'function');
+
+  // 2. Local list snapshot arrives and renders LOCAL-ONLY; user edits the label draft.
+  S.hostMaps.local = { data: localData };
+  syncOpenDetail();
+  const input = detail.querySelector('[data-label-input]');
+  assert.ok(input);
+  assert.equal(input.value, 'LOCAL-ONLY');
+  input.value = 'MY-DRAFT';
+  input.dispatchEvent({ type: 'input' });
+
+  // 3. Earlier in-flight single-port response resolves late with an older free stub -> must be ignored!
+  resolveDelayedPort({
+    ok: true,
+    status: 200,
+    json: async () => ({ port: 8080, status: 'free', source_type: 'unknown' }),
+  });
+  await flush();
+
+  const stillInput = detail.querySelector('[data-label-input]');
+  assert.ok(stillInput, 'late free response must not wipe out the label editor');
+  assert.equal(stillInput.value, 'MY-DRAFT', 'late free response must not wipe out the user draft');
+  assert.match(detail.innerHTML, /LOCAL-ONLY/);
+  assert.doesNotMatch(detail.innerHTML, /status\.free/);
+});
+
+test('deleting last peer cleans peer state when local is failing and unifies single-host snapshot when local responds', async () => {
+  const { savePeersPage } = await import('../js/settings.js?v=' + version);
+  const { dataForHost } = await import('../js/hosts.js?v=' + version);
+  const { fetchHostOccupancy } = await import('../js/api.js?v=' + version);
+  const gridEl = document.getElementById('grid');
+
+  // Scenario A: local is failing while peer1:8080 is open; user deletes peer1 in Settings.
+  S.hostCatalog = {
+    local: { id: 'local', name: 'Hub', local: true },
+    peers: [{ id: PEER, name: 'Peer 1', url: 'http://10.0.0.2:2100' }],
+    readonly: false,
+    max_peers: 32,
+  };
+  globalThis.fetch = async url => {
+    if (String(url).includes('/api/hosts/' + PEER + '/ports')) {
+      return new Response(JSON.stringify({
+        ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'REMOTE-ONLY' }],
+        summary: { scan_complete: true, used: 0, configured: 1, free: 99 },
+      }));
+    }
+    if (String(url) === '/api/hosts') {
+      return new Response(JSON.stringify({
+        local: { id: 'local', name: 'Hub', local: true },
+        peers: [],
+        readonly: false,
+        max_peers: 32,
+      }));
+    }
+    return { ok: false, status: 500 };
+  };
+
+  const peerRes = await fetchHostOccupancy(PEER);
+  assert.equal(peerRes.ok, true);
+  S.hostMaps = { local: { error: 'down' }, [PEER]: { data: peerRes.data, error: '' } };
+  S.hostRetrying = { [PEER]: true };
+  S.lockedHitCache = { [PEER + ':8080']: 'free', 'local:8080': 'free' };
+  S.lockedHitInflight = { [PEER + ':8080']: true };
+  S.focusHostId = PEER;
+  S.selectedHostId = PEER;
+  S.selectedPort = 8080;
+  S.route = { name: 'port', port: 8080, hostId: PEER };
+  render();
+  syncOpenDetail();
+  assert.equal(S.currentData, peerRes.data);
+
+  // Delete last peer via Settings -> savePeersPage.
+  S.peersDirty = true;
+  S.peersDraft = [];
+  assert.equal(await savePeersPage(), true);
+  assert.equal(S.hostMaps[PEER], undefined, 'removed peer entry must be pruned from hostMaps');
+  assert.equal(S.hostRetrying[PEER], undefined, 'removed peer entry must be pruned from hostRetrying');
+  assert.equal(S.lockedHitCache[PEER + ':8080'], undefined, 'removed peer entry must be pruned from lockedHitCache');
+  assert.equal(S.lockedHitInflight[PEER + ':8080'], undefined, 'removed peer entry must be pruned from lockedHitInflight');
+  assert.equal(S.focusHostId, 'local');
+  assert.equal(S.selectedHostId, 'local');
+  assert.equal(S.selectedPort, null);
+  assert.equal(S.currentData, null, 'S.currentData must not retain deleted peer snapshot when local has no data');
+  assert.equal(dataForHost('local'), null);
+  assert.equal(portFromList(8080, 'local'), null);
+
+  // Returning to single-host grid while local is still failing must clear grid and never show REMOTE-ONLY.
+  gridEl.innerHTML = '<button class="port-cell">STALE-DOM</button>';
+  render();
+  assert.doesNotMatch(gridEl.innerHTML, /STALE-DOM|REMOTE-ONLY/);
+  assert.match(gridEl.innerHTML, /hosts\.unreachable/);
+
+  // Provenance write gate: even if a peer-stamped row reaches renderDetail on local, no write controls render.
+  const patchCalls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    patchCalls.push({ url: String(url), method: opts.method || 'GET' });
+    return { ok: false, status: 500 };
+  };
+  S.selectedHostId = 'local';
+  S.selectedPort = 8080;
+  renderDetail(peerRes.data.ports[0]);
+  assert.equal(detail.querySelector('[data-label-form]'), null, 'peer-stamped row must not expose label form on local');
+  assert.equal(detail.querySelector('[data-hide-port]'), null, 'peer-stamped row must not expose hide button on local');
+  assert.equal(detail.querySelector('[data-unhide-port]'), null, 'peer-stamped row must not expose unhide button on local');
+  assert.equal(detail.querySelector('[data-delete-port]'), null, 'peer-stamped row must not expose delete button on local');
+
+  // Even if showPortDetail receives a peer-stamped fallback on local, it rejects it to pending loading.
+  showPortDetail(8080, peerRes.data.ports[0]);
+  assert.match(detail.innerHTML, /detail\.loading/);
+  assert.doesNotMatch(detail.innerHTML, /REMOTE-ONLY/);
+  assert.equal(detail.querySelector('[data-label-form]'), null);
+
+  // Scenario B: multi-host local had LOCAL-ONLY; after deleting last peer, single-host refresh gets FRESH-LOCAL.
+  const oldLocal = {
+    ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'LOCAL-ONLY' }],
+    summary: { scan_complete: true, used: 0, configured: 1, free: 99 },
+  };
+  const freshLocal = {
+    ports: [{ port: 8080, status: 'configured', source_type: 'manual', manual_label: 'FRESH-LOCAL' }],
+    summary: { scan_complete: true, used: 0, configured: 1, free: 99 },
+  };
+  S.hostMaps = { local: { data: oldLocal, error: '' } };
+  S.currentData = freshLocal;
+  assert.equal(dataForHost('local'), freshLocal, 'single-host dataForHost must prefer fresher S.currentData over stale hostMaps.local');
+  assert.equal(portFromList(8080, 'local')?.manual_label, 'FRESH-LOCAL');
+  render();
+  assert.match(gridEl.innerHTML, /FRESH-LOCAL/);
+  showPortDetail(8080, portFromList(8080, 'local'));
+  assert.match(detail.innerHTML, /FRESH-LOCAL/);
+  assert.doesNotMatch(detail.innerHTML, /LOCAL-ONLY/);
+  assert.equal(patchCalls.filter(c => c.method === 'PATCH').length, 0);
 });

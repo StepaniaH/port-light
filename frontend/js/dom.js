@@ -1,6 +1,6 @@
 /* Shared DOM references and sticky-header / sync-banner utilities. */
 
-import { t } from './text.js?v=132';
+import { t } from './text.js?v=138';
 
 function byId(id) {
   return document.getElementById(id);
@@ -25,6 +25,11 @@ export function syncHeaderHeight() {
   const header = document.getElementById('app-header');
   if (!header) return;
   document.documentElement.style.setProperty('--header-h', header.offsetHeight + 'px');
+}
+
+const headerEl = byId('app-header');
+if (headerEl && typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(syncHeaderHeight).observe(headerEl);
 }
 
 export function markRefreshed() {

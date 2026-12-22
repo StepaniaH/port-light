@@ -1,9 +1,9 @@
 /* Local reservation ownership, allocation rules, and Compose conflict review. */
-import { S } from './state.js?v=132';
-import { hostName } from './hosts.js?v=132';
-import { api } from './api.js?v=132';
-import { t, escapeHtml } from './text.js?v=132';
-import { copyReportText } from './doctor.js?v=132';
+import { S } from './state.js?v=138';
+import { hostName } from './hosts.js?v=138';
+import { api } from './api.js?v=138';
+import { t, escapeHtml } from './text.js?v=138';
+import { copyReportText } from './doctor.js?v=138';
 
 const storageKey = 'port-light-reservation-session';
 const e = escapeHtml;
@@ -138,7 +138,7 @@ export function mountManagementPage(root) {
         (row.compose_configs || []).map((c, i) => '<section class="compose-conflict"><div class="manage-service-head"><h3>' + e((c.project_name || c.project_dir) + ' / ' + c.service_name) +
         '</h3><code>' + e((c.host_ip || '*') + ':' + row.port + '/' + c.protocol + ' → ' + c.container_port) + '</code></div><p class="manage-path">' + e(c.compose_file) + '</p>' +
           (composeSnippet(c, row.port) ? '<form data-form="suggest" data-port="' + row.port + '" data-index="' + i + '" class="manage-form">' +
-          ruleOptions() + tokenInput() + primary('suggest') + customRange() + '</form><div class="snippet-result" role="status" aria-live="polite"></div>' : '<p class="manage-meta">' + tr('hostNetwork') + '</p>') + '</section>').join('') + '</div></article>').join('') : '<p class="manage-empty">' + tr('conflictsEmpty') + '</p>');
+          ruleOptions() + tokenInput() + customRange() + primary('suggest') + '</form><div class="snippet-result" role="status" aria-live="polite"></div>' : '<p class="manage-meta">' + tr('hostNetwork') + '</p>') + '</section>').join('') + '</div></article>').join('') : '<p class="manage-empty">' + tr('conflictsEmpty') + '</p>');
     }
     if (section === 'rules' && rulesReadonly) html = '<p class="manage-help">' + e(t('doctor.detail.readonly')) + '</p><fieldset class="manage-readonly" disabled>' + html + '</fieldset>';
     root.innerHTML = shell(html);

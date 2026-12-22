@@ -12,7 +12,7 @@ const entrySrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
 const version = entrySrc.match(/\?v=(\d+)/);
 const V = version ? 'v=' + version[1] : '';
 
-const { displayedHosts, occupancyUrl, portApiUrl, portHash, occupancyFingerprint, usesFocusedHostView } = await import('../js/hosts.js?' + V);
+const { dataForHost, displayedHosts, occupancyUrl, portApiUrl, portHash, occupancyFingerprint, usesFocusedHostView, stampHostProvenance, reconcileHostCatalog } = await import('../js/hosts.js?' + V);
 const { S } = await import('../js/state.js?' + V);
 
 function withState(patch, fn) {
@@ -133,6 +133,11 @@ test('tabs layout fingerprint reflects background peer changes for the open deta
       S.hostMaps[PEER] = { data: { ports: [{ port: 8080, status: 'used', process: 'nas-app' }], summary: { scan_complete: true } } };
       assert.equal(occupancyFingerprint(), closedBefore, 'background peer changes do not churn grid when drawer is closed');
 
+      S.hostMaps[PEER] = { ...S.hostMaps[PEER], error: 'down' };
+      assert.notEqual(occupancyFingerprint(), closedBefore, 'background peer error updates tab indicator even when drawer is closed');
+      S.hostMaps[PEER] = { data: S.hostMaps[PEER].data, error: '' };
+      assert.equal(occupancyFingerprint(), closedBefore, 'cleared peer error restores fingerprint');
+
       S.selectedPort = 8080;
       const openLoaded = occupancyFingerprint();
       S.hostMaps[PEER] = { error: 'down', data: S.hostMaps[PEER].data };
@@ -141,5 +146,118 @@ test('tabs layout fingerprint reflects background peer changes for the open deta
   } finally {
     S.hostMaps = savedMaps;
     S.selectedPort = savedPort;
+  }
+});
+
+test('dataForHost never falls back to S.currentData in multi-host mode', () => {
+  const savedMaps = S.hostMaps;
+  const savedCurrent = S.currentData;
+  const peerData = { ports: [{ port: 8080, status: 'configured', manual_label: 'REMOTE-ONLY' }], summary: { scan_complete: true, configured: 1 } };
+  const localData = { ports: [{ port: 8080, status: 'configured', manual_label: 'LOCAL-ONLY' }], summary: { scan_complete: true, configured: 1 } };
+  try {
+    withPeers(() => {
+      S.hostMaps = { [PEER]: { data: peerData } };
+      S.currentData = peerData;
+      assert.equal(dataForHost(PEER), peerData);
+      assert.equal(dataForHost('local'), null, 'unloaded local must not inherit peer S.currentData');
+      assert.equal(dataForHost(), null, 'omitted hostId defaults to unloaded local and must return null');
+
+      S.hostMaps.local = { data: localData };
+      assert.equal(dataForHost('local'), localData);
+    });
+
+    // Single-host mode (no peers) still falls back to S.currentData for local only.
+    S.hostMaps = {};
+    S.currentData = localData;
+    assert.equal(dataForHost('local'), localData);
+    assert.equal(dataForHost(), localData);
+    assert.equal(dataForHost(PEER), null);
+
+    // Provenance guard: peer-stamped snapshot is NEVER returned for local even in single-host mode.
+    const stampedPeer = stampHostProvenance({
+      ports: [{ port: 8080, status: 'configured', manual_label: 'REMOTE-ONLY' }],
+      summary: { scan_complete: true, configured: 1 },
+    }, PEER);
+    S.currentData = stampedPeer;
+    S.hostMaps = { local: { data: stampedPeer } };
+    assert.equal(dataForHost('local'), null);
+    assert.equal(dataForHost(), null);
+    assert.equal(occupancyFingerprint(), '');
+
+    // Single-host mode prefers fresher local S.currentData over older S.hostMaps.local.data.
+    const fresherLocal = stampHostProvenance({
+      ports: [{ port: 8080, status: 'configured', manual_label: 'FRESH-LOCAL' }],
+      summary: { scan_complete: true, configured: 1 },
+    }, 'local');
+    S.hostMaps = { local: { data: localData } };
+    S.currentData = fresherLocal;
+    assert.equal(dataForHost('local'), fresherLocal);
+
+    // reconcileHostCatalog prunes removed peer state and resets focus/selection safely.
+    withPeers(() => {
+      S.hostMaps = { [PEER]: { data: stampedPeer }, local: { error: 'down' } };
+      S.hostRetrying = { [PEER]: true };
+      S.lockedHitCache = { [PEER + ':8080']: 'free', 'local:8080': 'locked' };
+      S.lockedHitInflight = { [PEER + ':8080']: true };
+      S.focusHostId = PEER;
+      S.selectedHostId = PEER;
+      S.selectedPort = 8080;
+      S.currentData = stampedPeer;
+      S.occupancyKey = 'old-key';
+
+      reconcileHostCatalog({ local: { id: 'local', name: 'Hub', local: true }, peers: [] });
+      assert.equal(S.hostMaps[PEER], undefined);
+      assert.equal(S.hostRetrying[PEER], undefined);
+      assert.equal(S.lockedHitCache[PEER + ':8080'], undefined);
+      assert.equal(S.lockedHitCache['local:8080'], 'locked');
+      assert.equal(S.lockedHitInflight[PEER + ':8080'], undefined);
+      assert.equal(S.focusHostId, 'local');
+      assert.equal(S.selectedHostId, 'local');
+      assert.equal(S.selectedPort, null);
+      assert.equal(S.currentData, null);
+      assert.equal(S.occupancyKey, '');
+    });
+
+    // Editing an existing peer's URL or auth under the same ID invalidates stale endpoint caches,
+    // while display-only edits (name/description) preserve the loaded snapshot without flicker.
+    withState({
+      hostCatalog: {
+        local: { id: 'local', name: 'Hub', local: true },
+        peers: [{ id: PEER, name: 'NAS', url: 'http://10.0.0.2:2100', username: 'admin', has_auth: true }],
+      },
+      focusHostId: PEER,
+      selectedHostId: PEER,
+    }, () => {
+      S.hostMaps = { [PEER]: { data: stampedPeer } };
+      S.lockedHitCache = { [PEER + ':8080']: 'free' };
+      S.detailShownPort = 8080;
+      S.portDetailGen = 5;
+
+      // Display-only rename keeps cached data intact.
+      reconcileHostCatalog({
+        local: { id: 'local', name: 'Hub', local: true },
+        peers: [{ id: PEER, name: 'Main NAS', url: 'http://10.0.0.2:2100', username: 'admin', has_auth: true }],
+      });
+      assert.equal(S.hostMaps[PEER]?.data, stampedPeer);
+      assert.equal(S.lockedHitCache[PEER + ':8080'], 'free');
+      assert.equal(S.detailShownPort, 8080);
+      assert.equal(S.portDetailGen, 5);
+
+      // Changing upstream URL under the same peer ID evicts old endpoint state.
+      reconcileHostCatalog({
+        local: { id: 'local', name: 'Hub', local: true },
+        peers: [{ id: PEER, name: 'Main NAS', url: 'http://10.0.0.99:2100', username: 'admin', has_auth: true }],
+      });
+      assert.equal(S.hostMaps[PEER], undefined);
+      assert.equal(S.lockedHitCache[PEER + ':8080'], undefined);
+      assert.equal(S.focusHostId, PEER);
+      assert.equal(S.selectedHostId, PEER);
+      assert.equal(S.detailShownPort, null);
+      assert.equal(S.portDetailGen, 6);
+      assert.equal(S.currentData, null);
+    });
+  } finally {
+    S.hostMaps = savedMaps;
+    S.currentData = savedCurrent;
   }
 });

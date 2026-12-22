@@ -1,30 +1,30 @@
 /* Port-Light frontend */
 
-import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=132';
-import { errorText, escapeHtml, t } from './text.js?v=132';
-import { moveChipFocus, trapTab } from './a11y.js?v=132';
+import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=138';
+import { errorText, escapeHtml, t } from './text.js?v=138';
+import { moveChipFocus, trapTab } from './a11y.js?v=138';
 import {
   grid, hostBoards, hostSwitcher, summary,
   detailPanel, detailBackdrop,
   searchInput, rangeStartInput, rangeEndInput,
   sortSelect, unhideBtn,
   syncHeaderHeight, markRefreshed, setSyncError,
-} from './dom.js?v=132';
-import { openModal, closeModals, modalOpen } from './modal.js?v=132';
-import { applyRoute as updateRoute } from './router.js?v=132';
-import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus } from './grid.js?v=132';
-import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=132';
-import { hasPeers, listedHosts, usesFocusedHostView, hostById, dataForHost, occupancyFingerprint, gridHash, portHash } from './hosts.js?v=132';
-import { refreshFleet } from './fleet.js?v=132';
-import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=132';
-import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=132';
-import { mountManagementPage } from './management.js?v=132';
-import { mountActionMenu } from './action-menu.js?v=132';
-import { mountDoctorPage } from './doctor.js?v=132';
-import { renderUiLinks } from './ui-links.js?v=132';
-import { mountWorkspacePage } from './workspace.js?v=132';
-import { observeSelects, enhanceSelects } from './select.js?v=132';
-import { syncSupporterHeader } from './supporter-header.js?v=132';
+} from './dom.js?v=138';
+import { openModal, closeModals, modalOpen } from './modal.js?v=138';
+import { applyRoute as updateRoute } from './router.js?v=138';
+import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=138';
+import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=138';
+import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash, reconcileHostCatalog } from './hosts.js?v=138';
+import { refreshFleet } from './fleet.js?v=138';
+import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=138';
+import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=138';
+import { mountManagementPage } from './management.js?v=138';
+import { mountActionMenu } from './action-menu.js?v=138';
+import { mountDoctorPage } from './doctor.js?v=138';
+import { renderUiLinks } from './ui-links.js?v=138';
+import { mountWorkspacePage } from './workspace.js?v=138';
+import { observeSelects, enhanceSelects } from './select.js?v=138';
+import { syncSupporterHeader } from './supporter-header.js?v=138';
 
 (function () {
   'use strict';
@@ -39,20 +39,41 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
   let managementPage = null;
   const workspacePage = mountWorkspacePage(document.getElementById('workspace-page'));
 
+  let pendingSearchFocus = false;
+
   function applyRoute() {
     updateRoute({ render, refresh: tick, settingsPage, doctorPage, managementPage, workspacePage });
     syncEventStream();
-  }
-
-  async function updateHostHealth(hostId) {
-    const body = await fetchHostHealth(hostId);
-    if (body) {
-      if (!S.hostMaps[hostId]) S.hostMaps[hostId] = {};
-      S.hostMaps[hostId].scanners = body.scanners || {};
+    if (pendingSearchFocus && !onWorkspacePage()) {
+      pendingSearchFocus = false;
+      searchInput.focus();
+      searchInput.select();
     }
   }
 
   let loadGeneration = 0;
+
+  function hostIdentity(hostId) {
+    if (hostId === 'local') return 'local';
+    const hosts = listedHosts();
+    for (let i = 0; i < hosts.length; i++) {
+      const h = hosts[i];
+      if (h && h.id === hostId) {
+        return h.id + '\0' + String(h.url || '') + '\0' + String(h.username || '') + '\0' + (h.has_auth ? '1' : '0');
+      }
+    }
+    return null;
+  }
+
+  async function updateHostHealth(hostId) {
+    const identity = hostIdentity(hostId);
+    if (!identity) return;
+    const body = await fetchHostHealth(hostId);
+    if (body && hostIdentity(hostId) === identity) {
+      if (!S.hostMaps[hostId]) S.hostMaps[hostId] = {};
+      S.hostMaps[hostId].scanners = body.scanners || {};
+    }
+  }
 
   function onWorkspacePage() {
     return ['settings', 'doctor', 'manage', 'workspace'].includes(S.route.name);
@@ -72,8 +93,10 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
   async function loadAllOccupancy(opts, generation) {
     if (opts && opts.isolated) {
       const targetId = opts.hostId || S.focusHostId || 'local';
+      const identity = hostIdentity(targetId);
+      if (!identity) return null;
       const result = await fetchHostOccupancy(targetId, opts);
-      if (generation !== loadGeneration || !result || result.stale || !result.ok) return null;
+      if (generation !== loadGeneration || hostIdentity(targetId) !== identity || !result || result.stale || !result.ok) return null;
       return result.data || null;
     }
     let ids = listedHosts().map(function (h) { return h.id; });
@@ -84,21 +107,22 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
       if (focusIndex > 0) ids.unshift(ids.splice(focusIndex, 1)[0]);
     }
     const results = await refreshFleet(ids, async function (id) {
-      if (generation !== loadGeneration) return { id, stale: true };
+      const identity = hostIdentity(id);
+      if (generation !== loadGeneration || !identity) return { id, stale: true };
       const eagerHealth = !(S.hostMaps[id] && S.hostMaps[id].scanners) || !!(opts && opts.manual);
       const [occupancy, initialHealth] = await Promise.all([
         fetchHostOccupancy(id, opts),
         eagerHealth ? fetchHostHealth(id) : Promise.resolve(null),
       ]);
-      if (generation !== loadGeneration) return { id, stale: true };
+      if (generation !== loadGeneration || hostIdentity(id) !== identity) return { id, stale: true };
       const result = occupancy;
-      if (!S.hostMaps[id]) S.hostMaps[id] = {};
       if (!result || result.stale) return { id, stale: true };
       let health = initialHealth;
       if (!eagerHealth && (!result.ok || !result.unchanged || summaryNeedsHealth(result.data))) {
         health = await fetchHostHealth(id);
-        if (generation !== loadGeneration) return { id, stale: true };
+        if (generation !== loadGeneration || hostIdentity(id) !== identity) return { id, stale: true };
       }
+      if (!S.hostMaps[id]) S.hostMaps[id] = {};
       if (health) S.hostMaps[id].scanners = health.scanners || {};
       if (result.ok) {
         if (result.data) S.hostMaps[id].data = result.data;
@@ -108,9 +132,23 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
       }
       if (id === S.focusHostId && result.ok && S.hostMaps[id].data) {
         S.currentData = S.hostMaps[id].data;
+        const lockedNow = !!(S.currentData && S.currentData.summary && S.currentData.summary.hidden_locked);
+        if (lockedNow !== S.lastHiddenLocked) {
+          S.lastHiddenLocked = lockedNow;
+          Object.keys(S.lockedHitCache).forEach(function (k) { delete S.lockedHitCache[k]; });
+          Object.keys(S.lockedHitInflight).forEach(function (k) { delete S.lockedHitInflight[k]; });
+        }
         markRefreshed();
-        if (usesFocusedHostView() && !onWorkspacePage()) {
-          S.occupancyKey = occupancyFingerprint();
+      }
+      if (id === 'local') setSyncError(!result.ok);
+      if (hostBoards && hostBoards.querySelector) {
+        const hostGrid = hostBoards.querySelector('[id="host-grid-' + id + '"]');
+        if (hostGrid) hostGrid.setAttribute('aria-busy', 'false');
+      }
+      if (!onWorkspacePage() && !modalOpen()) {
+        const nextKey = occupancyFingerprint();
+        if (nextKey !== S.occupancyKey) {
+          S.occupancyKey = nextKey;
           render();
         }
       }
@@ -119,9 +157,7 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
     if (generation !== loadGeneration) return null;
     const localResult = results.find(function (result) { return result && result.id === 'local'; });
     if (localResult && !localResult.stale) setSyncError(!localResult.ok);
-    const focused = dataForHost(S.focusHostId);
-    if (focused) S.currentData = focused;
-    else if (S.hostMaps.local && S.hostMaps.local.data) S.currentData = S.hostMaps.local.data;
+    S.currentData = dataForHost(S.focusHostId) || null;
     return S.currentData;
   }
 
@@ -143,17 +179,22 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
       ]);
       if (generation !== loadGeneration || !result || result.stale) return null;
       setSyncError(!result.ok);
-      const data = result.ok ? (result.data || (result.unchanged ? S.currentData : null)) : null;
+      const data = result.ok ? (result.data || (result.unchanged ? dataForHost('local') : null)) : null;
       let health = initialHealth;
       if (!eagerHealth && (!result.ok || !result.unchanged || summaryNeedsHealth(data))) {
         health = await fetchHostHealth('local');
         if (generation !== loadGeneration) return null;
       }
+      if (!S.hostMaps.local) S.hostMaps.local = {};
       if (health) {
-        if (!S.hostMaps.local) S.hostMaps.local = {};
         S.hostMaps.local.scanners = health.scanners || {};
       }
-      if (!result.ok) return null;
+      if (!result.ok) {
+        S.hostMaps.local.error = result.auth ? 'auth' : 'down';
+        return null;
+      }
+      if (data) S.hostMaps.local.data = data;
+      S.hostMaps.local.error = '';
       markRefreshed();
       return data;
     } finally {
@@ -168,7 +209,10 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
     if (btn) btn.disabled = true;
     let shouldRender = false;
     try {
+      const identity = hostIdentity(hostId);
+      if (!identity) return;
       const result = await fetchHostOccupancy(hostId);
+      if (hostIdentity(hostId) !== identity) return;
       if (!S.hostMaps[hostId]) S.hostMaps[hostId] = {};
       if (result && !result.stale) {
         if (result.unchanged) {
@@ -182,9 +226,10 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
       }
       if (!result || result.stale) return;
       await updateHostHealth(hostId);
+      if (hostIdentity(hostId) !== identity) return;
       S.occupancyKey = occupancyFingerprint();
-      if (hostId === S.focusHostId && S.hostMaps[hostId].data) {
-        S.currentData = S.hostMaps[hostId].data;
+      if (hostId === S.focusHostId) {
+        S.currentData = dataForHost(S.focusHostId) || null;
       }
       if (hostId === 'local') setSyncError(!!S.hostMaps[hostId].error);
       if (!S.hostMaps[hostId].error) markRefreshed();
@@ -203,21 +248,27 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
       if (S.showHidden !== wantHidden) return;
       if (!hasPeers()) {
         if (S.hostMaps.local && S.hostMaps.local.scanners && typeof renderScanners === 'function') {
-          renderScanners(S.hostMaps.local.scanners, null, data || S.currentData);
+          renderScanners(S.hostMaps.local.scanners, null, data || dataForHost('local'));
         }
-        if (!data) return;
+        if (!data) {
+          if (!dataForHost('local')) render();
+          return;
+        }
+        if (!S.hostMaps.local) S.hostMaps.local = {};
+        S.hostMaps.local.data = data;
+        S.hostMaps.local.error = '';
         if (data === S.currentData && S.occupancyKey) return;
         S.currentData = data;
-      } else if (data) {
-        S.currentData = dataForHost(S.focusHostId) || data;
-      } else if (!S.currentData) {
-        return;
+      } else {
+        S.currentData = dataForHost(S.focusHostId) || null;
       }
-      const lockedNow = !!(S.currentData && S.currentData.summary && S.currentData.summary.hidden_locked);
-      if (lockedNow !== S.lastHiddenLocked) {
-        S.lastHiddenLocked = lockedNow;
-        Object.keys(S.lockedHitCache).forEach(function (k) { delete S.lockedHitCache[k]; });
-        Object.keys(S.lockedHitInflight).forEach(function (k) { delete S.lockedHitInflight[k]; });
+      if (S.currentData) {
+        const lockedNow = !!(S.currentData.summary && S.currentData.summary.hidden_locked);
+        if (lockedNow !== S.lastHiddenLocked) {
+          S.lastHiddenLocked = lockedNow;
+          Object.keys(S.lockedHitCache).forEach(function (k) { delete S.lockedHitCache[k]; });
+          Object.keys(S.lockedHitInflight).forEach(function (k) { delete S.lockedHitInflight[k]; });
+        }
       }
       const key = occupancyFingerprint();
       if (key !== S.occupancyKey) {
@@ -290,7 +341,7 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
       if (S.route.name === 'workspace') workspacePage.open(S.route);
       enhanceSelects(document);
       syncHiddenButton();
-      if (S.currentData) render();
+      if (S.currentData || hasPeers()) render();
       syncHeaderHeight();
     },
   });
@@ -353,9 +404,13 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
   window.addEventListener('resize', function () {
     syncHeaderHeight();
     syncDetailModal();
+    sizeHostBoards();
   });
   try {
-    window.matchMedia('(max-width: 900px)').addEventListener('change', syncDetailModal);
+    window.matchMedia('(max-width: 900px)').addEventListener('change', function () {
+      syncDetailModal();
+      sizeHostBoards();
+    });
   } catch (e) {}
 
   window.addEventListener('hashchange', applyRoute);
@@ -457,6 +512,36 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
     }
     searchInput.classList.toggle('search-active', !!val);
     render();
+  });
+
+  searchInput.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowDown') {
+      const container = hasPeers() ? hostBoards : grid;
+      const focusedGrid = hasPeers() ? document.getElementById('host-grid-' + S.focusHostId) : grid;
+      const visible = function (el) { return !el.closest('details:not([open])'); };
+      const findIn = function (root, selector) {
+        return root ? (Array.from(root.querySelectorAll(selector)).find(visible) || null) : null;
+      };
+      const target = findIn(focusedGrid, '.port-cell.search-hit')
+        || findIn(container, '.port-cell.search-hit')
+        || findIn(focusedGrid, '.port-cell')
+        || findIn(container, '.port-cell');
+      if (target) {
+        e.preventDefault();
+        target.focus();
+      }
+      return;
+    }
+    if (e.key === 'Enter' && S.searchPortNum !== null) {
+      e.preventDefault();
+      const targetHost = S.focusHostId || 'local';
+      const want = portHash(targetHost, S.searchPortNum);
+      S.selectedPort = S.searchPortNum;
+      S.selectedHostId = targetHost;
+      S.focusHostId = targetHost;
+      if (location.hash !== want) location.hash = want;
+      else showPortDetail(S.searchPortNum, portFromList(S.searchPortNum, targetHost));
+    }
   });
 
   rangeStartInput.addEventListener('change', updateRange);
@@ -672,6 +757,24 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
       }
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+      if (modalOpen()) return;
+      e.preventDefault();
+      if (onWorkspacePage()) {
+        const want = gridHash(S.focusHostId);
+        if ((location.hash || '#/') !== want) {
+          pendingSearchFocus = true;
+          location.hash = want;
+        } else {
+          searchInput.focus();
+          searchInput.select();
+        }
+      } else {
+        searchInput.focus();
+        searchInput.select();
+      }
+      return;
+    }
     if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -707,8 +810,8 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
     else showPortDetail(port, portFromList(port, hostId));
     if (S.settings.copy_on_click) {
       navigator.clipboard.writeText(String(port)).then(function () {
-        const live = document.querySelector('.detail-copy-port[data-copy-port="' + port + '"]') || cell;
-        if (live.isConnected) showCopyToast(live);
+        const live = document.querySelector('.port-cell[data-host="' + hostId + '"][data-port="' + port + '"]') || cell;
+        if (live && live.isConnected) showCopyToast(live);
       }).catch(function () {});
     }
   });
@@ -795,8 +898,11 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
     rangeEndInput.value = S.rangeEnd;
     syncFilterUI();
     applyAppearance();
-    fetchMeta()
-      .then(function (meta) {
+    const initialI18n = window.PortLightI18n
+      ? PortLightI18n.load()
+      : (document.documentElement.setAttribute('data-i18n-ready', ''), Promise.resolve());
+    Promise.all([fetchMeta(), fetchSettings(), fetchHosts(), initialI18n])
+      .then(function ([meta, doc, catalog]) {
         if (meta) S.meta = meta;
         if (window.PortLightI18n?.setSampleCopies) PortLightI18n.setSampleCopies(meta?.preview?.samples);
         const ver = document.getElementById('app-version');
@@ -804,14 +910,8 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
         const footerVer = document.getElementById('footer-version');
         if (footerVer && S.meta.version) footerVer.textContent = 'v' + S.meta.version;
         syncSupporterHeader();
-        return fetchSettings();
-      })
-      .then(function (doc) {
         if (doc) applyServerSettings(doc);
-        return fetchHosts();
-      })
-      .then(function (catalog) {
-        if (catalog) S.hostCatalog = catalog;
+        if (catalog) reconcileHostCatalog(catalog);
         if (!hostById(S.focusHostId)) S.focusHostId = 'local';
         return window.PortLightI18n
           ? PortLightI18n.load(S.settings.locale || 'auto')
@@ -819,6 +919,7 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
       })
       .then(function () {
         if (window.PortLightI18n) PortLightI18n.applyDom();
+        enhanceSelects(document);
         renderUiLinks(S.meta.ui_links);
         syncSupporterHeader();
         if (S.showHidden && S.meta.hidden_unlock_required && !S.hiddenUnlock) {
@@ -832,10 +933,6 @@ import { syncSupporterHeader } from './supporter-header.js?v=132';
         syncHeaderHeight();
       });
   }
-  if (window.PortLightI18n) PortLightI18n.load().then(startApp);
-  else {
-    document.documentElement.setAttribute('data-i18n-ready', '');
-    startApp();
-  }
+  startApp();
 
 })();

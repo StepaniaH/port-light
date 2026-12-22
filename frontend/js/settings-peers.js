@@ -1,7 +1,7 @@
 /* Peer editor and payload serialization. */
-import { S } from './state.js?v=132';
-import { t, escapeHtml } from './text.js?v=132';
-import { api } from './api.js?v=132';
+import { S } from './state.js?v=138';
+import { t, escapeHtml } from './text.js?v=138';
+import { api } from './api.js?v=138';
 
 const testRevisions = new WeakMap();
 

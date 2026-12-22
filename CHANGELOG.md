@@ -4,9 +4,27 @@ Versions follow git tags and image tags (`stepaniah/port-light:vX.Y.Z`).
 
 ## Unreleased
 
+### Added
+
+- Add eight homelab entries to `known_ports`: Pocket ID (`1411`), Vaultwarden legacy WS (`3012`), Proxmox PBS (`8007`), Beszel (`8090`), Komodo (`9120`), Mealie (`9925`), Kopia (`51515`), and Glances (`61208`).
+- Add dashboard keyboard shortcuts: `Ctrl/Cmd+K` (alongside `/`) focuses `#search` from any non-settings view, `Enter` on a numeric `#search` opens `#/port/N` directly, and `ArrowDown` moves focus from `#search` to the first visible matching `.port-cell` card.
+- Match host names and descriptions when searching across multi-machine dashboards.
+
 ### Changed
 
+- Enforce a `>= 1024` lower bound on unconstrained automatic port suggestions (`GET /api/ports/suggest`) and reservations (`POST /api/reservations`) when both `start` and `rule` are omitted (returning `400` if `end` or `PORT_RANGE_END` is `< 1024`), skipping privileged ports while keeping `PORT_RANGE_START`–`PORT_RANGE_END` for dashboard display and honoring explicit `start` or `rule` bounds verbatim.
+- Render multi-machine waterfall boards progressively as each host responds and patch per-board DOM incrementally (`grid.js`), preserving focus on unchanged boards and batching `ResizeObserver` height reads before style writes.
+- Cache unchanged Docker container inspects in a bounded summary-fingerprint cache (`docker_scanner.py`, re-inspecting only changed containers plus active `host` / `ns:` / `container:` joiners and targets), collapse host-netns `/proc` PID/inode collection into a single walk per container, and cache clean Compose tree scans via stat/glob fingerprints (`compose_scanner.py`, never caching incomplete or truncated scans).
+- Overhaul `README.md`, `README.zh-CN.md`, and `docs/*.md`: interactive multi-host demo preview (`docs/screenshots/demo.webp`) and refreshed `v0.9.x` dashboard screenshot, zero-edit Docker Compose Quick Start with an optional Compose-file scan block, HTTP API endpoint table and split suggest/reserve examples in `docs/integrations.md`, updated module layout and structured Frontend/Observability sections in `docs/architecture.md`, manual operator CLI/MCP setup in `docs/ai-setup.md`, uniform index back-links across all guides, and updated bug report template (`v0.9.3`, Unraid Community Apps, optional Setup / Doctor report).
 - Raise the minimum versions of Uvicorn to 0.55.0, PyYAML to 6.0.4, Pydantic to 2.14.4, HTTPX to 0.29.0, and Ruff to 0.17.6.
+
+### Fixed
+
+- Skip ephemeral Docker containers removed mid-scan (`NotFound`) instead of failing the scan, strip scoped IPv4/IPv6 `%zone` interface suffixes when parsing `ss`/`lsof` listeners, preserve case on `ns:` / `service:` / `container:` `network_mode` references, isolate `macvlan`/`ipvlan` concrete LAN Compose declarations (`mapping_source: "lan"`) from false conflicts with host wildcards or loopback binds, and guess `https://` URLs for Proxmox VE (`8006`) and Proxmox PBS (`8007`) in `URL_SCHEME=auto` mode.
+- Fall back to Docker `compose_project` / `compose_service` container labels when grouping ports that have no matching local Compose file (`port-groups.js`).
+- Isolate multi-host occupancy data, summary counts, and detail drawer state per host (`hosts.js`, `grid.js`, `app.js`, `detail.js`) so unloaded local views never inherit peer rows or summary counts, scope manual-label drafts to `(host, port)` with explicit `input` dirty tracking, and stabilize the port detail drawer across background refreshes (skipping redundant rerenders on unchanged rows, preserving edit focus, positioning the detail copy toast beside the port number, and preventing the mobile drawer from sitting behind the sticky header).
+- Compose `.port-cell` `:focus-visible` focus rings with conflict and selected borders, and raise text, tinted status label, and primary button contrast in Solarized Light and Rosé Pine Dark to `>= 4.5:1`.
+- Point occupancy scan-warning guidance to **Settings → Machines & scanning** across all seven locales and unify Simplified and Traditional Chinese terminology across UI and troubleshooting copy.
 
 ## 0.9.3 — 2026-11-26
 

@@ -4,7 +4,7 @@
 
 # Port-Light
 
-自托管的主机端口占用看板，汇总主机监听、Docker 端口映射和 Compose 声明。
+自托管的端口占用地图，支持单机或最多 32 台对等主机。统一汇总主机实时监听、Docker 端口映射、Compose 声明与端口预留，部署前即可看清端口冲突与可用范围。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-v0.9.3-blue)](https://github.com/StepaniaH/port-light/releases)
@@ -13,22 +13,28 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-[快速开始](#快速开始) · [文档中心](docs/README.md) · [配置说明](docs/configuration.md) · [赞助商](#赞助商) · [支持项目](#支持-port-light)
+[官网](https://portlight.stepaniah.me/?lang=zh-CN) · [快速开始](#快速开始) · [文档中心](docs/README.md) · [配置说明](docs/configuration.md) · [赞助商](#赞助商) · [支持项目](#支持-port-light)
 
 <p align="center">
-  <img src="docs/screenshots/dashboard.png" alt="Port-Light 双主机自适应端口看板">
+  <img src="docs/screenshots/demo.webp" alt="Port-Light 交互演示：双主机端口地图、即时搜索、冲突详情排查与替代 Compose YAML 建议">
 </p>
+<details>
+  <summary>查看静态高清看板截图</summary>
+  <p align="center">
+    <img src="docs/screenshots/dashboard.png" alt="Port-Light 双主机自适应端口看板">
+  </p>
+</details>
 
 <p align="center"><sub>由 <a href="https://nodefinch.com/zh-hans/"><strong>NodeFinch</strong></a> 赞助 — 随时掌握你管理的服务器 · <a href="#赞助商">成为赞助商</a></sub></p>
 
 ## 功能
 
-- 按端口、服务、项目、进程或绑定地址搜索与筛选，按 Compose 项目/服务分组并折叠连续端口范围。
-- 识别 Compose 冲突并生成替代映射，管理带有效期的端口预留与命名端口范围规则（[端口管理](docs/port-management.md)）。
-- 汇总最多 32 台其他实例的端口占用，支持瀑布流和标签页布局；每台机器独立运行管理操作。
-- 内置纯本地排障工作台与变更报告，无需模型 Key；支持可选 BYOK AI 辅助（[排障与 BYOK](docs/analysis.md)）。
-- 提供 MCP 服务器、零依赖 CLI、Agent Skill、HTTP API、Webhook 与 Prometheus 指标，便于 AI 工具和脚本接入（[AI 接入说明](docs/ai-setup.md)、[CLI](docs/cli.md)、[API 与 MCP](docs/integrations.md)）。
-- 支持七种界面语言、22 套内置主题、本地 SQLite 历史记录与 Doctor 诊断，全程零遥测（[配置说明](docs/configuration.md)）。
+- **快速搜索与分组：** 按端口、服务、项目、进程、绑定地址或主机名搜索筛选，按 Compose 项目/服务分组并折叠连续端口范围。
+- **冲突检测与端口分配：** 识别 Compose 冲突并生成替代映射，管理带有效期的端口预留与命名端口范围规则（[端口管理](docs/port-management.md)）。
+- **多机统一视图：** 汇总最多 32 台对等实例的端口占用，支持瀑布流和标签页布局；每台机器各自运行独立的轻量实例，管理操作均在对应本机执行。
+- **本地排障与可选 BYOK：** 内置纯本地排障工作台与变更报告，无需模型 Key；支持可选 BYOK AI 辅助（[排障与 BYOK](docs/analysis.md)）。
+- **自动化与 AI 接入：** 提供 MCP 服务器、零依赖 CLI、Agent Skill、HTTP API、Webhook 与 Prometheus 指标，便于 AI 工具和脚本接入（[AI 接入说明](docs/ai-setup.md)、[CLI](docs/cli.md)、[API 与 MCP](docs/integrations.md)）。
+- **本地优先与零遥测：** 支持七种界面语言、22 套内置主题、本地 SQLite 历史记录与 Doctor 诊断，全程零遥测（[配置说明](docs/configuration.md)）。
 
 | 状态 | 含义 |
 |------|------|
@@ -49,12 +55,11 @@ services:
     ports:
       - "2100:2100"
     volumes:
-      - /path/to/your/compose-stacks:/compose:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /proc:/host/proc:ro
       - ./data:/data
     environment:
-      COMPOSE_SCAN_DIR: /compose
+      PORT_LIGHT_SCANNERS: listen,docker
 ```
 
 ```bash
@@ -62,6 +67,16 @@ mkdir -p data && docker compose up -d
 ```
 
 打开 `http://localhost:2100`。
+
+**可选：扫描磁盘上的 Compose 文件** — 若需展示已停止的服务栈及上线前 Compose 冲突，将编排目录只读挂载至 `/compose`，并启用 `compose` 扫描器（或直接移除 `PORT_LIGHT_SCANNERS`，默认同时启用全部三项）：
+
+```yaml
+    volumes:
+      - /srv/compose:/compose:ro
+    environment:
+      COMPOSE_SCAN_DIR: /compose
+      PORT_LIGHT_SCANNERS: listen,docker,compose
+```
 
 挂载 `docker.sock`（即使带 `:ro`）仍授予 Docker API 写权限，建议使用 [socket proxy](docs/deployment.md#docker-socket-proxy) 限制容器权限，并配合 `AUTH_USER` / `AUTH_PASSWORD` 启用页面与 API 的 Basic Auth（[访问控制](docs/configuration.md#access-control) · [SECURITY.md](SECURITY.md)）。无 Docker 环境可设置 `PORT_LIGHT_SCANNERS=listen,compose`。扫描失败或数据过期时会显示警告并暂停端口分配，排查方法见[故障排查](docs/troubleshooting.md#occupancy-scan-warning)。
 
@@ -92,7 +107,7 @@ mkdir -p data && docker compose up -d
     <td>
       <a href="https://nodefinch.com/zh-hans/"><strong>NodeFinch</strong></a> — 随时掌握你管理的服务器。<br>
       <sub>在 iPhone 上查看服务器的在线状态、历史趋势、网络诊断、流量和续费，无需注册 NodeFinch 账号。</sub><br>
-      <sub><a href="https://nodefinch.com/zh-hans/">官网</a></sub>
+      <sub><a href="https://nodefinch.com/zh-hans/">官网</a> · <a href="https://apps.apple.com/app/id6830172032">App Store</a></sub>
     </td>
   </tr>
 </table>

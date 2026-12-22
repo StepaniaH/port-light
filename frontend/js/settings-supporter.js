@@ -1,10 +1,10 @@
 /* Settings → Supporter Key panel: Harbor Beacon Plaque and offline key activation. */
 
-import { S } from './state.js?v=132';
-import { t, escapeHtml } from './text.js?v=132';
-import { api } from './api.js?v=132';
-import { kvRow } from './settings-format.js?v=132';
-import { syncSupporterHeader } from './supporter-header.js?v=132';
+import { S } from './state.js?v=138';
+import { t, escapeHtml } from './text.js?v=138';
+import { api } from './api.js?v=138';
+import { kvRow } from './settings-format.js?v=138';
+import { syncSupporterHeader } from './supporter-header.js?v=138';
 
 const SUPPORT_ORIGIN = 'https://portlight.stepaniah.me/';
 const SUPPORT_HASH = '#support';

@@ -392,33 +392,55 @@ def _settings_document(body: dict | None = None) -> dict:
     return body
 
 
+DEFAULT_ALLOCATION_FLOOR = 1024
+
+
+def _resolve_allocation_range(
+    values: dict,
+    start: int | None,
+    end: int | None,
+    rule: str | None = None,
+) -> tuple[int, int]:
+    if rule is not None:
+        try:
+            return port_rules.allocation_range(port_store.get_port_rules(), rule, start, end)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    lo = start if start is not None else values["port_range_start"]
+    hi = end if end is not None else values["port_range_end"]
+    if hi < lo:
+        if start is None and end is None:
+            lo, hi = hi, lo
+        elif start is not None and end is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"start ({lo}) exceeds configured port_range_end ({hi}); specify end explicitly",
+            )
+        elif start is None and end is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"end ({hi}) is below configured port_range_start ({lo}); specify start explicitly",
+            )
+        else:
+            raise HTTPException(status_code=400, detail="end must be greater than or equal to start")
+    if start is None:
+        if hi < DEFAULT_ALLOCATION_FLOOR:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"end ({hi}) is below the default unprivileged allocation floor "
+                    f"({DEFAULT_ALLOCATION_FLOOR}); specify start or rule explicitly"
+                ),
+            )
+        lo = max(lo, DEFAULT_ALLOCATION_FLOOR)
+    return lo, hi
+
+
 async def _suggest(count: int, start: int | None, end: int | None, label: str,
                    ttl: int | None, scope: str, require_count: bool,
                    request_key: str | None = None, rule: str | None = None) -> dict:
     values = _values()
-    if rule is not None:
-        try:
-            lo, hi = port_rules.allocation_range(port_store.get_port_rules(), rule, start, end)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    else:
-        lo = start if start is not None else values["port_range_start"]
-        hi = end if end is not None else values["port_range_end"]
-        if hi < lo:
-            if start is None and end is None:
-                lo, hi = hi, lo
-            elif start is not None and end is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"start ({lo}) exceeds configured port_range_end ({hi}); specify end explicitly",
-                )
-            elif start is None and end is not None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"end ({hi}) is below configured port_range_start ({lo}); specify start explicitly",
-                )
-            else:
-                raise HTTPException(status_code=400, detail="end must be greater than or equal to start")
+    lo, hi = _resolve_allocation_range(values, start, end, rule)
     snap = _allocation_snapshot(values)
     taken = _scanned_ports(snap, values, lo, hi)
     scope_label = "self"

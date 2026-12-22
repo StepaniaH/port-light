@@ -5,7 +5,7 @@ import './helpers/env.mjs';
 
 const version = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8').match(/\?v=(\d+)/)[1];
 const { S } = await import('../js/state.js?v=' + version);
-const { fetchPorts } = await import('../js/api.js?v=' + version);
+const { fetchPorts, fetchHostOccupancy, fetchHostHealth, pruneHostRequests } = await import('../js/api.js?v=' + version);
 
 test('304 retains its body when the app discarded the earlier poll', async () => {
   S.rangeStart = 42000;
@@ -67,4 +67,50 @@ test('failed isolated unlock probe preserves the conditional poll ETag and cache
   assert.equal(seenIfNoneMatch, '"poll-etag"');
   assert.equal(resumed.unchanged, true);
   assert.deepEqual(resumed.data, cached);
+});
+
+test('fetchHostOccupancy stamps non-enumerable _hostId and pruneHostRequests aborts/evicts removed hosts', async () => {
+  const peerId = 'deadbeef00112233';
+  const prevCatalog = S.hostCatalog;
+  try {
+    S.hostCatalog = { local: { id: 'local', name: 'Hub', local: true }, peers: [{ id: peerId, name: 'Peer' }] };
+    const peerBody = { ports: [{ port: 8080, status: 'used', process: 'caddy' }], summary: { scan_complete: true } };
+    globalThis.fetch = async () => new Response(JSON.stringify(peerBody), { headers: { etag: '"peer-1"' } });
+    const res = await fetchHostOccupancy(peerId);
+    assert.equal(res.ok, true);
+    assert.equal(res.data._hostId, peerId);
+    assert.equal(res.data.ports[0]._hostId, peerId);
+    assert.deepEqual(res.data, peerBody, 'non-enumerable _hostId preserves deepEqual');
+    assert.equal(JSON.stringify(res.data), JSON.stringify(peerBody), 'non-enumerable _hostId preserves JSON');
+
+    // Start in-flight occupancy + health requests for peerId and prune peerId -> must abort both and drop ETag cache.
+    let aborted = false;
+    let healthAborted = false;
+    globalThis.fetch = async (_url, opts) => new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => {
+        if (String(_url).endsWith('/health')) healthAborted = true;
+        else aborted = true;
+        reject(new DOMException('Aborted', 'AbortError'));
+      });
+    });
+    const inflight = fetchHostOccupancy(peerId);
+    const inflightHealth = fetchHostHealth(peerId);
+    pruneHostRequests(new Set(['local']), { resetLocal: true });
+    assert.equal(aborted, true);
+    assert.equal(healthAborted, true);
+    assert.equal((await inflight).stale, true);
+    assert.equal(await inflightHealth, null);
+
+    // Subsequent local fetch after resetLocal:true must not send stale If-None-Match header.
+    let seenLocalHeader;
+    globalThis.fetch = async (_url, opts) => {
+      seenLocalHeader = opts.headers['If-None-Match'];
+      return new Response(JSON.stringify({ ports: [], summary: { scan_complete: true } }));
+    };
+    const localRes = await fetchPorts();
+    assert.equal(seenLocalHeader, undefined);
+    assert.equal(localRes.data._hostId, 'local');
+  } finally {
+    S.hostCatalog = prevCatalog;
+  }
 });

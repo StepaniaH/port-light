@@ -18,7 +18,11 @@ not authorize stopping another service or changing an unrelated deployment.
 - When ready to start a new service, use `reserve_ports` with a short
   `project/service` label and the needed count, range or `rule`. It claims the
   whole count or fails. The default lease is one hour; `ttl` accepts 60–604800
-  seconds. Let the task determine the duration.
+  seconds. Let the task determine the duration. When both `start` and `rule` are
+  omitted, suggestions and reservations always enforce `>= 1024` (skipping
+  privileged ports and returning `400` if `end` or `PORT_RANGE_END` is `< 1024`);
+  `PORT_RANGE_START`–`PORT_RANGE_END` (`1–9999`) still governs the dashboard
+  map, and explicit `start` or `rule` bounds are honored verbatim.
 - Use the returned ports in the intended configuration and start promptly.
   Reservations coordinate Port-Light clients but do not bind OS sockets.
   If binding still fails, check the conflict, release your unused claim, and

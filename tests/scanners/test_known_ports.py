@@ -52,6 +52,67 @@ def test_homelab_defaults(monkeypatch, tmp_path):
     assert get_known_port(8006)["name"] == "Proxmox"
     assert get_known_port(51821)["name"] == "wg-easy"
     assert get_known_port(8971)["name"] == "Frigate"
+    assert get_known_port(1411) == {
+        "name": "Pocket ID",
+        "description": "Pocket ID passkey / OIDC provider",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(3012) == {
+        "name": "Vaultwarden WS",
+        "description": "Vaultwarden legacy WebSocket (<1.31)",
+        "category": "selfhosted",
+        "is_access_port": False,
+    }
+    assert get_known_port(8007) == {
+        "name": "Proxmox PBS",
+        "description": "Proxmox Backup Server web UI",
+        "category": "infra",
+        "is_access_port": True,
+    }
+    assert get_known_port(8090) == {
+        "name": "Beszel",
+        "description": "Beszel server monitoring hub",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(9120) == {
+        "name": "Komodo",
+        "description": "Komodo deployment manager",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(9925) == {
+        "name": "Mealie",
+        "description": "Mealie recipe manager",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(51515) == {
+        "name": "Kopia",
+        "description": "Kopia backup server UI",
+        "category": "selfhosted",
+        "is_access_port": True,
+    }
+    assert get_known_port(61208) == {
+        "name": "Glances",
+        "description": "Glances system monitor",
+        "category": "infra",
+        "is_access_port": True,
+    }
+    from backend.classification import collect_urls
+    auto_opts = {"guess_urls": True, "url_host": "192.0.2.81", "url_scheme": "auto"}
+    assert collect_urls(8006, ["0.0.0.0"], [], get_known_port(8006), auto_opts) == [
+        "https://192.0.2.81:8006",
+    ]
+    assert collect_urls(8007, ["0.0.0.0"], [], get_known_port(8007), auto_opts) == [
+        "https://192.0.2.81:8007",
+    ]
+    assert collect_urls(3012, ["0.0.0.0"], [], get_known_port(3012), auto_opts) == []
+    for port in (1411, 8090, 9120, 9925, 51515, 61208):
+        assert collect_urls(port, ["0.0.0.0"], [], get_known_port(port), auto_opts) == [
+            f"http://192.0.2.81:{port}",
+        ]
     assert get_known_port(1) is None
 
 

@@ -1,31 +1,72 @@
 # Integrations
 
-Port-Light is read-mostly by design: everything an external tool needs is a
-small JSON API plus a few opt-in push channels. This page documents the
-surfaces for scripts, monitoring stacks, and coding agents.
+[← Documentation index](README.md)
 
-All examples assume an instance on `http://127.0.0.1:2100`. When Basic Auth
-is configured, add `-u user:password` (curl) or the `Authorization` header.
+Port-Light is read-mostly by design: external scripts, monitoring stacks, and coding agents interact with a small JSON API plus optional push channels.
 
-For an operator-friendly wrapper around the check, reserve, release, and
-diagnostic APIs, see the [command-line client guide](cli.md). The CLI and MCP
-server share one dependency-free HTTP client and error model.
+All examples assume an instance at `http://127.0.0.1:2100`. When Basic Auth is enabled, add `-u user:password` (curl) or an `Authorization` header.
+
+For a shell wrapper around diagnostics, checks, reservations, and releases, see the [command-line client guide](cli.md). The CLI and MCP server share one dependency-free HTTP client and error model.
 
 ## Connect an AI assistant
 
-Open **Settings → Automation** and copy the installation prompt into your AI
-tool. The running instance serves the [installation guide](ai-setup.md) at
-`/ai-setup.md` and the portable skill at `/skill.md`; both follow instance Basic
-Auth. The guide covers local and Docker clients, existing-config updates and
-read-only verification. The AI execution environment must be able to reach
-the instance.
+Open **Settings → Automation** and copy the setup prompt into your AI tool. The running instance serves the [installation guide](ai-setup.md) at `/ai-setup.md` and the portable skill at `/skill.md`; both follow instance Basic Auth. The guide covers host and Docker clients, updating existing configs, and read-only verification. The AI execution environment must be able to reach the instance.
 
 ## HTTP API
 
+Core endpoints (interactive OpenAPI docs live at `/docs` on a running instance):
+
+| Method | Path | Purpose | Auth / Gate |
+|--------|------|---------|-------------|
+| `GET` | `/api/ports` | Occupancy snapshot and summary (`ETag` / `If-None-Match`) | Basic Auth if enabled; hidden rows require unlock (`include_hidden=true`) |
+| `GET` | `/api/ports/{port}` | Full detail row for one port (or free stub) | Basic Auth; non-visible ports return `404` when locked; `503` if incomplete |
+| `GET` | `/api/ports/{port}/history` | Local state-transition history (`?hours=24`, 1–720) | Basic Auth; hidden-port gate; `404` when history is disabled |
+| `GET` | `/api/ports/suggest` | Read-only free-port suggestion (`count`, `start`, `end`, `rule`, `scope`) | Basic Auth + `X-Agent-Token` (if set), or hidden-unlock gate |
+| `GET` | `/api/free-runs` | Up to 10 largest contiguous free runs (`count`, `start`, `end`) | Basic Auth + hidden-unlock gate |
+| `GET` | `/api/reservations` | List local manual entries and active reservations (never returns tokens) | Basic Auth; filtered by hidden-port visibility |
+| `POST` | `/api/reservations` | Atomically allocate and persist reservations | Basic Auth + `X-Agent-Token` (or hidden-unlock gate) + `Idempotency-Key` |
+| `GET` | `/api/reservations/request` | Read-only recovery of active claims for an `Idempotency-Key` | Basic Auth + `X-Agent-Token` (if set) + `Idempotency-Key` |
+| `DELETE` | `/api/reservations/{port}` | Release one reservation | Basic Auth + `X-Reservation-Token` |
+| `POST` | `/api/manual-ports/batch` | Atomically claim 1–64 contiguous manual ports (`{start, end, label}`) | Basic Auth + hidden-unlock gate |
+| `GET` / `PUT` | `/api/port-rules` | Read or replace named port-range rules | Basic Auth; `PUT` returns `403` in settings read-only mode |
+| `GET` | `/api/observations/ports/{port}` | Sanitized TCP/UDP evidence snapshot and recent deterministic events | Basic Auth; hidden-port gate (`include_hidden=true`) |
+| `GET` | `/api/doctor` | Structured setup checks and sanitized report (`/api/doctor/report` downloads JSON) | Basic Auth |
+| `GET` | `/api/events` | Server-Sent Events stream (`hello` and `refresh` hints, no port payload) | Basic Auth |
+| `GET` | `/api/metrics` | Prometheus text aggregates (`METRICS_ENABLED=1` required, else `404`) | Basic Auth; omits hidden counts when locked |
+| `GET` | `/api/health` | Liveness, monitor readiness, scanner states, and recent degradations | Always unauthenticated (redacts degradation scopes when locked) |
+
 ### Suggest free ports
 
+`GET /api/ports/suggest` is read-only planning; it returns candidate free ports without saving anything (passing `reserve=true` or `ttl` returns `405`).
+
 ```bash
-# Generate once, securely retain, and reuse this key for retries of this request.
+curl -s "http://127.0.0.1:2100/api/ports/suggest?count=2"
+```
+
+```json
+{
+  "ports": [1024, 1025],
+  "reserved": [],
+  "failed": [],
+  "reservations": [],
+  "expires_at": null,
+  "scope": "self",
+  "range": {"start": 1024, "end": 9999}
+}
+```
+
+- Skips anything listening, published by Docker, declared in Compose, reserved manually, or hidden.
+- When both `start` and `rule` are omitted, suggestions and reservations always enforce a lower bound of `>= 1024` so privileged ports (`1–1023`) are never selected automatically. If `end` (or `PORT_RANGE_END`) is below `1024`, the server returns `400` and requires an explicit `start` or `rule`; explicit `start` and named `rule` bounds are honored verbatim.
+- `count` is capped at 64.
+- `scope=all` also excludes ports occupied or hidden on configured peers. If any peer response is unavailable, stale, locked, truncated, or incomplete, the request returns `503`. A successful response reports `"scope": "all:<reachable>/<total>"`.
+- A local failed, incomplete, or stale scan returns `503`. Peer summaries must explicitly report `scan_complete: true`; older peers must be upgraded before `scope=all` can allocate ports.
+
+### Reserve ports
+
+`POST /api/reservations` atomically allocates and persists free ports as reservations (configured / amber on every map). It accepts the same range, rule, count, and scope options as JSON, defaults to `require_count=true`, and requires an `Idempotency-Key` header.
+
+```bash
+# Generate once, retain securely, and reuse this key for retries of this request.
 export PORT_LIGHT_REQUEST_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 curl -s -X POST "http://127.0.0.1:2100/api/reservations" \
   -H "Content-Type: application/json" \
@@ -35,106 +76,54 @@ curl -s -X POST "http://127.0.0.1:2100/api/reservations" \
 
 ```json
 {
-  "ports": [8081, 8082],
-  "reserved": [8081, 8082],
+  "ports": [1024, 1025],
+  "reserved": [1024, 1025],
   "failed": [],
   "reservations": [
-    {"port": 8081, "token": "<save-this-token>", "expires_at": null},
-    {"port": 8082, "token": "<save-this-token>", "expires_at": null}
+    {"port": 1024, "token": "<save-this-token>", "expires_at": 1764205200},
+    {"port": 1025, "token": "<save-this-token>", "expires_at": 1764205200}
   ],
-  "range": {"start": 1, "end": 9999}
+  "expires_at": 1764205200,
+  "scope": "self",
+  "range": {"start": 1024, "end": 9999}
 }
 ```
 
-- Skips anything listening, published by Docker, declared in Compose,
-  reserved manually, or hidden.
-- POST atomically records the returned ports as reservations
-  (configured / amber on every map). Save each token: the server stores only its hash and can reconstruct it
-  when you retry with the same secret request key. Release its port with `DELETE /api/reservations/{port}`
-  and `X-Reservation-Token: <token>`. Manual entries use the manual-port API.
-- `ttl=<seconds>` (60–604800) turns reservations into leases: they disappear
-  on their own once expired. The response carries `expires_at`.
-- `scope=all` also avoids ports occupied or hidden on configured peers. If any
-  peer response is unavailable, stale, locked, truncated, or incomplete, the
-  request returns `503` and reserves nothing. A successful response reports
-  `"scope": "all:<reachable>/<total>"`.
-- `count` is capped at 64.
-- `require_count=true` makes the selection all-or-none: if the requested count
-  does not fit, the response contains no ports and nothing is reserved. The CLI
-  uses this mode so concurrent automation never receives a silent partial set.
-- A local failed, incomplete, or stale scan returns `503`. Peer summaries must explicitly report `scan_complete: true`; older peers need an upgrade before `scope=all` can allocate ports.
+- Save each returned `token`: the server stores only its hash and can reconstruct it only when you retry or recover with the same `Idempotency-Key`. Release a reserved port with `DELETE /api/reservations/{port}` and `X-Reservation-Token: <token>`. Manual entries use the manual-port API.
+- `ttl` (60–604800 seconds) creates expiring leases that disappear automatically once expired; omit `ttl` (or set `null`) for a permanent reservation (`"expires_at": null`).
+- `require_count=true` (the default on `POST /api/reservations`, and always used by the CLI) makes allocation all-or-none: if fewer than `count` ports fit, nothing is reserved.
+- When both `start` and `rule` are omitted, reservations always enforce a lower bound of `>= 1024` (returning `400` if `end` or `PORT_RANGE_END` is `< 1024`); explicit `start` or a named `rule` uses the requested lower bound verbatim.
+- `scope` controls which hosts are checked. Even with `scope=all`, reservations are saved only on the instance receiving the request; peer data is used as an observation, so independent hubs can select the same port.
 - Allocation coordinates this Port-Light process only. It does not bind OS sockets; another process can still claim a port after a scan.
-
-`scope` controls which hosts are checked. Even with `scope=all`, reservations
-are saved only on the instance receiving the request; peer data is used as an
-observation. Independent hubs can therefore select the same port.
 
 ### Reservation recovery
 
-GET `/api/ports/suggest` only plans; `reserve=true` or `ttl` on that endpoint
-returns 405. Upgrade older CLI/MCP clients together with the server.
-POST `/api/reservations` accepts the options above as JSON (without `reserve`)
-and defaults to `require_count=true`. `Idempotency-Key` must contain 43–128
-URL-safe characters; generate it randomly and keep it secret like a release token.
-The same key and parameters return the original active claim without rescanning;
-while the receipt is retained, different parameters or partially/fully inactive
-claims return 409 and never reallocate.
-GET `/api/reservations/request` with that header recovers still-active claims
-without creating anything (503 if the original POST is still in progress, 404 if
-absent, 409 if all original ports are inactive). Once a receipt expires after
-seven days or is evicted oldest-first at the 4,096-entry capacity, a resubmitted
-POST could allocate again, so use the read-only GET when uncertain.
-For a partially released batch it returns the active subset and `inactive_ports`. Both endpoints enforce Basic Auth and the
-configured agent token. Neither recovery nor retries extend the original TTL.
+`Idempotency-Key` must contain 43–128 URL-safe characters (`[A-Za-z0-9_-]`); generate it randomly and protect it like a release token. Replaying `POST /api/reservations` with the same key and identical parameters returns the original active claim without rescanning. While a receipt is retained, different parameters or a partially/fully inactive claim return `409` and never reallocate.
 
-Active receipts are retained for the reservation lifetime; inactive receipts are
-retained for up to seven days or until evicted oldest-first when the ledger
-reaches its 4,096-entry capacity. Never resubmit an old key after that window:
-use the recovery GET instead. Active receipts are never evicted; the ledger only
-rejects new reservations when all 4,096 entries are active.
-Existing reservations created before this change cannot gain lost credentials.
+`GET /api/reservations/request` with that `Idempotency-Key` recovers still-active claims without creating anything (`503` if the original `POST` is still in progress, `404` if absent, `409` if all original ports are inactive). For a partially released batch, it returns the active subset and `inactive_ports`. Both endpoints enforce Basic Auth and any configured `AGENT_TOKEN`. Neither recovery nor retries extend the original TTL.
+
+Active receipts are retained for the reservation lifetime and are never evicted; the ledger rejects new reservations only when all 4,096 entries are active. Inactive receipts are retained for up to seven days or until evicted oldest-first at the 4,096-entry capacity. Never resubmit an old key via `POST` after that window — use read-only `GET /api/reservations/request` when uncertain.
 
 ### Scanner selection and peer compatibility
 
-`PORT_LIGHT_SCANNERS` defaults to `listen,docker,compose`. An enabled source
-must complete successfully before Port-Light can confirm free ports. A source
-that completes with no rows is `ok`; a source that cannot be read is `failed`.
-Omitting a source explicitly marks it `disabled` and excludes its occupancy
-from the checks. At least one source must remain enabled.
+`PORT_LIGHT_SCANNERS` defaults to `listen,docker,compose`. Every enabled source must complete successfully before Port-Light confirms free ports. A source that finishes with zero rows is `ok`; a source that cannot be read is `failed`. Omitting a source marks it `disabled` and excludes its occupancy from checks. At least one source must remain enabled.
 
-The same selection is editable as one set under **Settings → Machines & scanning** and
-through `PUT /api/settings` with `local_scanners: ["listen", "docker"]`.
-Saved values override environment defaults unless settings are locked to the
-environment. Changes apply to subsequent scans without a container restart.
+The same selection can be updated atomically under **Settings → Machines & scanning** or via `PUT /api/settings` with `local_scanners: ["listen", "docker"]`. Saved values override environment defaults unless settings are locked to the environment (`PORT_LIGHT_SETTINGS_SOURCE=env` or `SETTINGS_READONLY=1`). Changes apply to subsequent scans without restarting the container.
 
-For a native installation with listeners and Compose files but no Docker:
+For a host with listeners and Compose files but no Docker:
 
 ```yaml
 environment:
   PORT_LIGHT_SCANNERS: listen,compose
 ```
 
-Use `listen` when only host listeners are in scope, or `listen,docker` when
-Compose declarations are intentionally excluded. Correct a temporary failure
-of a required source rather than removing it from the configured coverage.
+Use `listen` when only host listeners are in scope, or `listen,docker` when Compose files on disk are intentionally excluded. Fix a temporary failure of a required source rather than disabling it.
 
-For `scope=all`, every configured peer must return `summary.scan_complete: true`
-and pass the freshness and visibility checks. A legacy peer without this field
-can still be viewed, but causes the allocation to return `503` without reserving
-anything. `scope=self` does not consult peers. Upgrade peers to code supporting
-this response field before enabling cross-host allocation; a displayed version
-number alone does not establish compatibility. Merging source does not update
-running instances or published images.
+For `scope=all`, every configured peer must return `summary.scan_complete: true` and pass freshness and visibility checks. A legacy peer without that field remains viewable on the dashboard, but causes cross-host allocation to return `503` without reserving anything. `scope=self` does not consult peers. Upgrade peers to a release supporting `summary.scan_complete` before enabling `scope=all`.
 
 ### Agent token
 
-Set `AGENT_TOKEN` to require an `X-Agent-Token` header on
-`/api/ports/suggest`, POST `/api/reservations`, and GET
-`/api/reservations/request`. Basic Auth credentials continue to work alongside it.
-When `HIDDEN_UNLOCK_PASSWORD` is configured without Basic Auth, CLI and MCP
-suggestions/reservations require `AGENT_TOKEN` (`PORT_LIGHT_AGENT_TOKEN`), while
-single-port `check` on unhidden free ports requires Basic Auth (`PORT_LIGHT_AUTH`;
-explicitly hidden ports stay `404` unless unlocked).
+Set `AGENT_TOKEN` to require an `X-Agent-Token` header on `GET /api/ports/suggest`, `POST /api/reservations`, and `GET /api/reservations/request`. Basic Auth continues to apply alongside it. When `HIDDEN_UNLOCK_PASSWORD` is configured without Basic Auth, CLI and MCP suggestions/reservations require `AGENT_TOKEN` (`PORT_LIGHT_AGENT_TOKEN`), while single-port `check` on unhidden free ports requires Basic Auth (`PORT_LIGHT_AUTH`); explicitly hidden ports stay `404` unless unlocked.
 
 ### Largest contiguous runs
 
@@ -142,7 +131,7 @@ explicitly hidden ports stay `404` unless unlocked).
 curl -s "http://127.0.0.1:2100/api/free-runs?count=8&start=3000&end=4000"
 ```
 
-Returns up to ten `{start, end, size}` runs with at least `count` ports, largest first. The same completeness and freshness checks as suggestions apply. Claim an exact selection in one transaction:
+Returns up to ten `{start, end, size}` runs with at least `count` ports, largest first, using the same completeness and freshness checks as suggestions. Claim an exact contiguous run in one transaction:
 
 ```bash
 curl -s -X POST http://127.0.0.1:2100/api/manual-ports/batch \
@@ -150,7 +139,7 @@ curl -s -X POST http://127.0.0.1:2100/api/manual-ports/batch \
   -d '{"start":3000,"end":3007,"label":"Preview services"}'
 ```
 
-A successful response contains `{"status":"ok","ports":[3000,3001,3002,3003,3004,3005,3006,3007]}`. Ranges must contain 1–64 ports. If any selected port is occupied, reserved, or hidden at the recheck, the response is `409` and no selected port is added. Storage failures return `500` for writes or `503` for unreadable/invalid data. These entries use ordinary manual-port editing and deletion; the agent-token gate continues to apply to suggestions and reservation creation/recovery.
+A successful response returns `{"status":"ok","ports":[3000,3001,3002,3003,3004,3005,3006,3007]}`. Ranges must contain 1–64 ports. If any port in the range is occupied, reserved, or hidden on recheck, the response is `409` and nothing is added. Storage failures return `500` for writes or `503` for unreadable/invalid data. Entries created this way use standard manual-port editing and deletion; the `AGENT_TOKEN` gate applies only to suggestions and reservation creation/recovery.
 
 ### Check one port
 
@@ -158,9 +147,7 @@ A successful response contains `{"status":"ok","ports":[3000,3001,3002,3003,3004
 curl -s "http://127.0.0.1:2100/api/ports/5432"
 ```
 
-Returns the full row (status, source type, containers, Compose configs,
-guessed URLs). If occupancy cannot be confirmed and no occupied/configured row is known, the response is `503`. Hidden rows are withheld unless the request carries
-`X-Hidden-Unlock` and the instance has `HIDDEN_UNLOCK_PASSWORD` or Basic Auth.
+Returns the full row (status, source type, containers, Compose configs, guessed URLs). If occupancy cannot be confirmed and no occupied/configured row is known, the response is `503`. Hidden rows are withheld (`404`) unless `include_hidden=true` accompanies valid `X-Hidden-Unlock` or Basic Auth authorization.
 
 ### Read a port observation
 
@@ -168,44 +155,21 @@ guessed URLs). If occupancy cannot be confirmed and no occupied/configured row i
 curl -s "http://127.0.0.1:2100/api/observations/ports/5432?protocol=all"
 ```
 
-This is the evidence-oriented counterpart to the full port row. It returns one
-captured local snapshot with a `capture_id`, scan quality, a separate `tcp` and
-`udp` entry, broad bind categories, local state history, and recent
-deterministic changes. It deliberately excludes service names, container names,
-paths, URLs, raw IP addresses, process details, and manual labels. Consumers
-must keep `evidence_refs` with any explanation they produce.
+This is the privacy-preserving evidence view for a single port. It returns one captured local snapshot with a `capture_id`, scan quality, separate `tcp` and `udp` entries, broad bind categories, local state history, and recent deterministic changes. It excludes service names, container names, file paths, URLs, raw IP addresses, process details, and manual labels. Consumers must keep `evidence_refs` with any explanation they produce.
 
-`protocol` accepts `tcp`, `udp`, or `all`. `all` never combines TCP and UDP
-into one occupancy claim. A scan that is incomplete or stale still returns its
-known facts and marks the limitation; it does not imply that an unobserved
-protocol is free. `history.resolution` is currently `port_state_only`, so its
-entries cannot establish a past owner, protocol, or bind scope. Recent
-`events` include recent deterministic changes. When history is enabled they
-are stored in the same local retention window as state transitions, so a
-report can retain evidence across a restart.
+`protocol` accepts `tcp`, `udp`, or `all`; `all` never merges TCP and UDP into one occupancy claim. Incomplete or stale scans still return known facts and flag the limitation without claiming unobserved protocols are free. `history.resolution` is `port_state_only`, so history entries cannot establish a past owner, protocol, or bind scope. When history is enabled, recent deterministic `events` share the local SQLite retention window so saved reports retain evidence across restarts.
 
-Hidden ports return `404` unless `include_hidden=true` accompanies the same
-current hidden-unlock authorization used by the normal port API. A caller that
-cannot see a hidden port also cannot receive its observation events. An
-authorized hidden response includes `requires_hidden_access: true`; report
-stores use it to require the same current visibility on later reads.
+Hidden ports return `404` unless `include_hidden=true` accompanies the same hidden-unlock authorization used by `/api/ports/{port}`. Callers that cannot see a hidden port cannot receive its observation events. Authorized hidden responses include `requires_hidden_access: true`, which report stores enforce on later reads.
 
 ### Poll efficiently
 
-`GET /api/ports` answers with a strong ETag; repeat polls send
-`If-None-Match` and receive `304` while nothing changed. Requests read the last completed background snapshot without waiting for a scan.
-Snapshots older than two scan intervals (at least 4 seconds) carry
-`summary.stale: true`. `summary.sources` reports `ok`, `failed`, or `disabled` for each scanner. Check `summary.scan_complete === true` before interpreting a missing row as free. Otherwise `summary.free` is null, and unconfirmed visible rows have `status: "unknown"`. A disabled source is excluded from this guarantee.
+`GET /api/ports` returns a strong `ETag`; repeat polls send `If-None-Match` and receive `304` while nothing changed. Requests read the latest completed background snapshot without blocking on an active scan. Snapshots older than two scan intervals (at least 4 seconds) carry `summary.stale: true`. `summary.sources` reports `ok`, `failed`, or `disabled` for each scanner. Check `summary.scan_complete === true` before treating a missing row as free; otherwise `summary.free` is `null` and unconfirmed rows report `status: "unknown"`. Disabled sources are excluded from this check.
 
 ## Server-sent events
 
-`GET /api/events` streams SSE frames. A `hello` event arrives on connect;
-`refresh` fires when the monitor detects changed occupancy or stored state,
-including OS, Docker, and Compose changes. Treat it as a hint to fetch
-`/api/ports`. Periodic polling remains useful for reconnects and peer maps;
-ETags deduplicate unchanged results:
+`GET /api/events` streams SSE frames. A `hello` event arrives on connect; `refresh` fires whenever the monitor publishes changed occupancy or stored state (listeners, Docker, Compose, or local writes). Treat `refresh` as a hint to fetch `/api/ports` with your own authorization. Keep periodic ETag polling for reconnects and peer maps:
 
-```
+```text
 retry: 3000
 
 event: hello
@@ -217,7 +181,7 @@ data: {}
 
 ## Prometheus metrics
 
-Start the server with `METRICS_ENABLED=1`, then scrape:
+Start Port-Light with `METRICS_ENABLED=1`, then scrape:
 
 ```yaml
 scrape_configs:
@@ -227,140 +191,83 @@ scrape_configs:
     metrics_path: /api/metrics
 ```
 
-Series: `port_light_ports{status="used|configured|free"}`,
-`port_light_hidden`, `port_light_degradations`,
-`port_light_compose_files`, `port_light_compose_incomplete`, `port_light_up`, and `port_light_ready`.
-`port_light_ready` is 1 only for a complete, current snapshot. The free-count metric is `NaN` otherwise; occupied counts may contain retained observations. Before any snapshot exists the metrics endpoint returns `503`.
-Aggregates only — no ports or service names are exposed.
+Exported series: `port_light_ports{status="used|configured|free"}`, `port_light_hidden`, `port_light_degradations`, `port_light_compose_files`, `port_light_compose_incomplete`, `port_light_up`, and `port_light_ready`. `port_light_ready` is `1` only for a complete, current snapshot; otherwise `port_light_ports{status="free"}` is `NaN` while occupied counts may reflect retained observations. Before the first snapshot completes, `/api/metrics` returns `503`. Only aggregates are exported — never port numbers or service names.
 
 ## Webhooks
 
-With `WEBHOOK_URL` set and `WEBHOOK_EVENTS=new_listener,conflict`, Port-Light
-POSTs fire-and-forget JSON per event:
+With `WEBHOOK_URL` set and `WEBHOOK_EVENTS=new_listener,conflict`, Port-Light sends a fire-and-forget JSON `POST` per event:
 
 ```json
 {"event": "new_listener", "port": 6379}
 ```
 
-Delivery has a 3s timeout, no retries, and disables redirects and environment
-proxies; failures appear as degradation events on `/api/health`. Ports that
-stop listening or clear a conflict re-arm for future transitions, with an
-optional per-port cooldown configured via `WEBHOOK_COOLDOWN_S` (default `0`).
-`WEBHOOK_SECRET` adds an `X-Port-Light-Secret` header for the receiver to check.
+Delivery uses a 3-second timeout, no retries, and disables redirects and environment proxies; failures are recorded as degradations on `/api/health`. Ports that stop listening or clear a conflict re-arm for future transitions, with an optional per-port cooldown via `WEBHOOK_COOLDOWN_S` (default `0`). `WEBHOOK_SECRET` adds an `X-Port-Light-Secret` header.
 
-See the [configuration reference](configuration.md) for the full variable list.
+See the [configuration reference](configuration.md) for all environment variables.
 
 ## Coding agents
 
 ### Agent skill
 
-`skills/port-light/SKILL.md` packages the suggest/check/release flow for
-skill-capable coding agents (Claude Code and compatible tools). Copy or link
-it into the agent's skills directory; it teaches the agent to call the API
-above instead of guessing ports. The published image includes it at
-`/app/skills/port-light/SKILL.md`.
+`skills/port-light/SKILL.md` packages the check/suggest/reserve/release workflow for skill-capable coding agents (Claude Code, Codex, and compatible tools). Copy or link it into the agent's skills directory; the published Docker image includes it at `/app/skills/port-light/SKILL.md`, and running instances serve it at `/skill.md`.
 
-### MCP server (experimental)
+### MCP server
 
-`port_light_client/mcp.py` is a dependency-free MCP stdio adapter over the same
-shared client as the CLI; `mcp/server.py` remains a compatibility entry point.
-It exposes nine tools: `doctor`, `suggest_ports`, `reserve_ports`, `check_port`,
-`list_occupancy`, `list_rules`, `port_history`, `list_degradations`, `release_port`.
+`port_light_client/mcp.py` is a dependency-free MCP stdio adapter over the shared HTTP client used by the CLI. It exposes nine tools: `doctor`, `suggest_ports`, `reserve_ports`, `check_port`, `list_occupancy`, `list_rules`, `port_history`, `list_degradations`, and `release_port`.
 
-The `port-light-cli` package now also installs `port-light-mcp`. Both use
-Python 3.11+ without runtime dependencies. Use an absolute executable path in
-GUI clients and set `PORT_LIGHT_URL` to the instance reachable from the agent's
-computer. A source checkout is no longer required for a separately installed
-MCP client. This entry point requires v0.8.4 or later; older wheels contain only the CLI.
+The `port-light-cli` package installs both `port-light` and `port-light-mcp` (Python 3.11+, zero runtime dependencies; `port-light-mcp` requires v0.8.4+). In GUI clients, point to the absolute executable path and set `PORT_LIGHT_URL` to the instance reachable from the agent's machine. Generate client configuration with `port-light mcp-config --client <codex|claude-code|cursor|vscode|gemini-cli>`, and verify the adapter, diagnostics, and read-only agent gate without reserving ports via `port-light verify`. See the [AI setup guide](ai-setup.md) for client-specific registration.
 
-Use `port-light mcp-config --client <codex|claude-code|cursor|vscode|gemini-cli>` to generate
-the registration format for your client. `port-light verify` checks the actual adapter,
-diagnostics and read-only agent gate without reserving ports. See the
-[AI setup guide](ai-setup.md) for client-specific installation and updates.
+Protocol behavior:
 
-The stdio adapter supports protocol versions `2024-11-05`, `2025-06-18`
-and `2025-11-25`. An unsupported requested version negotiates
-`2025-11-25`; it is never echoed as supported. Tools require `initialize` followed
-by `notifications/initialized`. UTF-8 JSON messages are newline-delimited and
-limited to 1 MiB each. Malformed input returns a protocol error and the next line
-can still be processed. Notifications never execute tools.
+- Supports MCP protocol versions `2024-11-05`, `2025-06-18`, and `2025-11-25` (unsupported requested versions negotiate `2025-11-25`).
+- Requires `initialize` followed by `notifications/initialized` before tool calls.
+- Accepts newline-delimited UTF-8 JSON up to 1 MiB per message; malformed lines return a protocol error without terminating the session, and notifications never invoke tools.
 
-New integrations should use:
+Recommended tool flow:
 
 - `doctor`: read-only connection and scan diagnostics.
-- `suggest_ports`: planning, without `reserve` or `ttl`.
-- `reserve_ports`: all-or-none reservation with a one-hour default lease,
-  persistent retry recovery, and privately saved tokens omitted from tool output.
-- `release_port`: release by port using the saved token for that URL; an explicit
-  token remains supported for claims from another client.
+- `suggest_ports`: read-only planning (without `reserve` or `ttl`).
+- `reserve_ports`: all-or-none reservation with a 1-hour default lease, persistent retry recovery, and privately saved tokens omitted from tool output.
+- `release_port`: releases a port using the saved token for that URL (an explicit token remains supported for claims created elsewhere).
 
-Keep the same `PORT_LIGHT_URL` and `PORT_LIGHT_STATE_DIR` during retries, releases
-and updates. `reserve_ports` accepts `count`, `start`, `end`, `rule`, `scope`,
-`label` and `ttl` (60–604800 seconds). A pending failed call must be retried with
-identical arguments; a completed call followed by another call creates a new
-reservation. For explicit recovery use the companion CLI's `requests` / `recover`
-commands. If release succeeds but local cleanup fails, the result includes
-`remote_released: true` and a warning.
+Keep `PORT_LIGHT_URL` and `PORT_LIGHT_STATE_DIR` consistent across retries, releases, and upgrades. `reserve_ports` accepts `count`, `start`, `end`, `rule`, `scope`, `label`, and `ttl` (60–604800 seconds). Retry a failed pending call with identical arguments; once completed, a subsequent call creates a new reservation. Use the CLI's `requests` and `recover` commands for explicit recovery. If a remote release succeeds but local token cleanup fails, the result includes `remote_released: true` and a warning.
 
-`suggest_ports(reserve=true, ...)` also defaults `ttl` to `3600` seconds, saves
-release tokens privately, and omits plaintext tokens from its tool output. Use
-explicit `ttl` (60–604800 seconds) in MCP, or use the CLI with `--no-expiry`
-when persistent reservations are explicitly required. Tool descriptions and
-initialization instructions explain the workflow, and annotations distinguish
-read-only tools from mutating tools. `suggest_ports` is marked potentially
-mutating because of its legacy options.
+Legacy `suggest_ports(reserve=true, ...)` also defaults `ttl` to `3600` seconds, saves release tokens privately, and omits plaintext tokens from tool output. Use explicit `ttl` (60–604800 seconds) in MCP, or `port-light reserve --no-expiry` in the CLI when permanent reservations are required.
 
-The published image ships the server at `/app/mcp/server.py`, so Docker
-deployments do not need a source checkout:
+Direct host registration (using the installed `port-light-mcp` executable):
+
+```json
+{
+  "mcpServers": {
+    "port-light": {
+      "command": "/absolute/path/to/port-light-mcp",
+      "env": {"PORT_LIGHT_URL": "http://127.0.0.1:2100"}
+    }
+  }
+}
+```
+
+Docker registration (uses `/usr/local/bin/port-light-mcp` inside the published image; `/app/mcp/server.py` also remains supported as a compatibility entrypoint, as does `python mcp/server.py` in a source checkout):
 
 ```json
 {
   "mcpServers": {
     "port-light": {
       "command": "docker",
-      "args": ["exec", "-i", "-e", "PORT_LIGHT_URL", "port-light", "python", "/app/mcp/server.py"],
+      "args": ["exec", "-i", "-e", "PORT_LIGHT_URL", "port-light", "/usr/local/bin/port-light-mcp"],
       "env": {"PORT_LIGHT_URL": "http://127.0.0.1:2100"}
     }
   }
 }
 ```
 
-The agent skill is included at `/app/skills/port-light/SKILL.md`.
+For `docker exec`, add `"-e", "PORT_LIGHT_AUTH"` and/or `"-e", "PORT_LIGHT_AGENT_TOKEN"` before the container name when supplying credentials via `env` (`env` alone does not forward host variables into `docker exec`). This route requires access to the Docker daemon running Port-Light.
 
-```bash
-PORT_LIGHT_URL=http://127.0.0.1:2100 python mcp/server.py
-```
-
-Client registration (Claude Code and MCP-compatible clients):
-
-```json
-{
-  "mcpServers": {
-    "port-light": {
-      "command": "python",
-      "args": ["/path/to/port-light/mcp/server.py"],
-      "env": {"PORT_LIGHT_URL": "http://127.0.0.1:2100"}
-    }
-  }
-}
-```
-
-For Docker, add `"-e", "PORT_LIGHT_AUTH"` and/or
-`"-e", "PORT_LIGHT_AGENT_TOKEN"` before the container name when setting those
-variables in the MCP process environment. `env` alone does not forward host
-variables into `docker exec`. This route requires access to the Docker daemon
-hosting Port-Light, not just a Docker installation on the agent’s computer.
-
-Point `PORT_LIGHT_URL` at a peer to query another machine; add
-`PORT_LIGHT_AUTH=user:password` when that instance uses Basic Auth, and add
-`PORT_LIGHT_AGENT_TOKEN=<token>` when it sets `AGENT_TOKEN` (also required for
-MCP suggestions/reservations if `HIDDEN_UNLOCK_PASSWORD` is enabled without Basic Auth).
-`PORT_LIGHT_TIMEOUT=<seconds>` and `PORT_LIGHT_CA_FILE=/path/to/ca.pem` apply
-to the shared MCP/CLI HTTP client.
+Point `PORT_LIGHT_URL` at any reachable instance or peer. Add `PORT_LIGHT_AUTH=user:password` when Basic Auth is enabled, and `PORT_LIGHT_AGENT_TOKEN=<token>` when `AGENT_TOKEN` is set (also required for MCP suggestions/reservations if `HIDDEN_UNLOCK_PASSWORD` is set without Basic Auth). `PORT_LIGHT_TIMEOUT` and `PORT_LIGHT_CA_FILE` apply to the shared MCP/CLI HTTP client.
 
 ## Port rules
 
-Available since v0.8.3. `GET /api/port-rules` returns the local rule document. `PUT /api/port-rules` replaces it; Basic Auth and settings read-only mode apply.
+`GET /api/port-rules` returns the local rule document; `PUT /api/port-rules` replaces it (enforcing Basic Auth and settings read-only mode).
 
 ```json
 {
@@ -371,8 +278,8 @@ Available since v0.8.3. `GET /api/port-rules` returns the local rule document. `
 }
 ```
 
-`GET /api/ports/suggest?rule=development&count=2` selects that rule’s range. `POST /api/reservations` accepts an optional `rule` field with the same semantics and still requires a retained `Idempotency-Key`. Numeric bounds may narrow the selected range. Unknown rules or bounds outside it return `400`; malformed rule documents return `422`.
+`GET /api/ports/suggest?rule=development&count=2` selects that rule's range; `POST /api/reservations` accepts an optional `rule` field with the same semantics and requires a retained `Idempotency-Key`. Explicit `start`/`end` bounds may narrow the rule's range. Unknown rules or bounds outside the rule return `400`; malformed rule documents return `422`.
 
-MCP `list_rules` lists configured rules, and `reserve_ports` / `suggest_ports` accept `rule`. Rule `projects` entries match relative Compose `project_dir` paths (such as `prod/wiki`) first and fall back to `project_name`. `/api/meta` advertises `port_rules: 1`. Rules are stored in the existing data directory. Deleting a rule leaves active reservations and their recovery receipts intact.
+MCP `list_rules` lists configured rules, and `reserve_ports` / `suggest_ports` accept `rule`. Rule `projects` entries match relative Compose `project_dir` paths (such as `prod/wiki`) first and fall back to `project_name`. `/api/meta` advertises `port_rules: 1`. Rules live in the data directory; editing or deleting a rule leaves active reservations and recovery receipts intact.
 
-`GET /api/reservations` lists local manual entries and reservations with public labels, machine names, optional expiry, and `is_reservation`. Hidden-port authorization filters this list; request keys and release tokens are never returned. Token-based release continues to use `DELETE /api/reservations/{port}`.
+`GET /api/reservations` lists local manual entries and reservations with public labels, machine names, optional expiry, and `is_reservation`. Hidden-port authorization filters this list; request keys and release tokens are never returned. Token-based release uses `DELETE /api/reservations/{port}`.

@@ -1,22 +1,23 @@
-import { automationCardsHtml, ensureAutomationDelegates, rerenderAutomationCards } from './settings-automation.js?v=132';
-export { automationCardsHtml, releaseLease, rerenderAutomationCards, ensureAutomationDelegates } from './settings-automation.js?v=132';
-import { closeLocaleMenu, syncLocaleTrigger, renderLocaleList, renderModePicker, currentMode, renderPalettePicker, syncPaletteAvailability } from './settings-appearance.js?v=132';
-export { localeCopyHtml, closeLocaleMenu, moveLocaleHighlight, syncLocaleTrigger, renderLocaleList, renderModePicker, currentMode, renderPalettePicker, syncPaletteAvailability } from './settings-appearance.js?v=132';
-import { choiceLabel, settingsCard, kvRow } from './settings-format.js?v=132';
-export { choiceLabel, settingsCard, kvRow } from './settings-format.js?v=132';
-import { renderPeersEditor as renderPeersEditorView, readPeersDraftFromForm, peersPayload, syncSavedPeerRows, testPeerConnection } from './settings-peers.js?v=132';
-export { readPeersDraftFromForm, peersPayload, syncSavedPeerRows } from './settings-peers.js?v=132';
+import { automationCardsHtml, ensureAutomationDelegates, rerenderAutomationCards } from './settings-automation.js?v=138';
+export { automationCardsHtml, releaseLease, rerenderAutomationCards, ensureAutomationDelegates } from './settings-automation.js?v=138';
+import { closeLocaleMenu, syncLocaleTrigger, renderLocaleList, renderModePicker, currentMode, renderPalettePicker, syncPaletteAvailability } from './settings-appearance.js?v=138';
+export { localeCopyHtml, closeLocaleMenu, moveLocaleHighlight, syncLocaleTrigger, renderLocaleList, renderModePicker, currentMode, renderPalettePicker, syncPaletteAvailability } from './settings-appearance.js?v=138';
+import { choiceLabel, settingsCard, kvRow } from './settings-format.js?v=138';
+export { choiceLabel, settingsCard, kvRow } from './settings-format.js?v=138';
+import { renderPeersEditor as renderPeersEditorView, readPeersDraftFromForm, peersPayload, syncSavedPeerRows, testPeerConnection } from './settings-peers.js?v=138';
+export { readPeersDraftFromForm, peersPayload, syncSavedPeerRows } from './settings-peers.js?v=138';
 /* Settings panels, locale menu, theme picker, and peers editor. */
 
-import { S, SETTINGS_PANELS, LIVE_APPLY_KEYS, CARD_FIELD_KEYS, CUSTOM_PREFIX, applyAppearance, persistAppearance, saveView } from './state.js?v=132';
-import { t, escapeHtml, errorText } from './text.js?v=132';
-import { rangeStartInput, rangeEndInput } from './dom.js?v=132';
-import { api, fetchHosts, fetchSettings } from './api.js?v=132';
-import { bindAddressView } from './grid.js?v=132';
-import { recommendedPeerLimit, refreshChoices } from './fleet.js?v=132';
-import { analysisCardsHtml, closeAnalysisSettings, rerenderAnalysis, syncAnalysisSettings } from './settings-analysis.js?v=132';
-import { supporterCardsHtml, ensureSupporterDelegates, rerenderSupporter, syncSupporterMeta, clearSupporterPreview } from './settings-supporter.js?v=132';
-import { syncSupporterHeader } from './supporter-header.js?v=132';
+import { S, SETTINGS_PANELS, LIVE_APPLY_KEYS, CARD_FIELD_KEYS, CUSTOM_PREFIX, applyAppearance, persistAppearance, saveView } from './state.js?v=138';
+import { t, escapeHtml, errorText } from './text.js?v=138';
+import { rangeStartInput, rangeEndInput } from './dom.js?v=138';
+import { api, fetchHosts, fetchSettings } from './api.js?v=138';
+import { reconcileHostCatalog } from './hosts.js?v=138';
+import { bindAddressView } from './grid.js?v=138';
+import { recommendedPeerLimit, refreshChoices } from './fleet.js?v=138';
+import { analysisCardsHtml, closeAnalysisSettings, rerenderAnalysis, syncAnalysisSettings } from './settings-analysis.js?v=138';
+import { supporterCardsHtml, ensureSupporterDelegates, rerenderSupporter, syncSupporterMeta, clearSupporterPreview } from './settings-supporter.js?v=138';
+import { syncSupporterHeader } from './supporter-header.js?v=138';
 
 const BIND_FAMILY_KEYS = ['show_bind_ipv4', 'show_bind_ipv6'];
 const statusTimers = {};
@@ -123,7 +124,7 @@ function settingValuesEqual(left, right) {
     return Promise.all([fetchSettings(), fetchHosts()]).then(function (pair) {
       if (generation !== settingsLoadGeneration || S.settingsDirty || loadRevision !== S.settingsRevision) return;
       const doc = pair[0];
-      if (pair[1]) S.hostCatalog = pair[1];
+      if (pair[1]) reconcileHostCatalog(pair[1]);
       if (!doc) return;
       if (loadSupporterRevision !== S.supporterRevision && S.settingsDoc && S.settingsDoc.supporter) {
         const preserved = Object.assign({}, S.settingsDoc.supporter);
@@ -1245,12 +1246,12 @@ function settingValuesEqual(left, right) {
       }
       return false;
     }
-    S.hostCatalog = {
+    reconcileHostCatalog({
       local: body.local || S.hostCatalog.local,
       peers: Array.isArray(body.peers) ? body.peers : [],
       readonly: !!body.readonly,
       max_peers: Number(body.max_peers) || Number(S.hostCatalog.max_peers) || 32,
-    };
+    });
     if (revision === S.peersRevision) {
       S.peersDirty = false;
       S.peersDraft = (S.hostCatalog.peers || []).map(clonePeerRow);

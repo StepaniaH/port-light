@@ -65,6 +65,145 @@ def test_compose_conflict_uses_bind_overlap():
     assert _compose_conflict(tcp_sctp) is False
 
 
+def test_compose_conflict_macvlan_isolation_matrix():
+    cases = [
+        # (description, entry_a, entry_b, expected)
+        (
+            "host IPv4 wildcard + macvlan IP",
+            {"project_dir": "a", "service_name": "web", "host_ip": "0.0.0.0", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "host unset dual-stack wildcard + macvlan IP",
+            {"project_dir": "a", "service_name": "web", "host_ip": None, "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "host star wildcard + macvlan IP",
+            {"project_dir": "a", "service_name": "web", "host_ip": "*", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "host IPv6 wildcard + macvlan IPv4",
+            {"project_dir": "a", "service_name": "web", "host_ip": "::", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "host IPv6 wildcard + macvlan IPv6",
+            {"project_dir": "a", "service_name": "web", "host_ip": "::", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "fd00::250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "host loopback + macvlan IP",
+            {"project_dir": "a", "service_name": "web", "host_ip": "127.0.0.1", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "host network expose + macvlan IP",
+            {"project_dir": "a", "service_name": "web", "host_ip": None, "protocol": "tcp", "mapping_source": "expose"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "same macvlan IP across two services",
+            {"project_dir": "a", "service_name": "dns1", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            {"project_dir": "b", "service_name": "dns2", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            True,
+        ),
+        (
+            "same macvlan IPv6 canonical forms across two services",
+            {"project_dir": "a", "service_name": "dns1", "host_ip": "[fd00:0000::250]", "protocol": "tcp", "mapping_source": "lan"},
+            {"project_dir": "b", "service_name": "dns2", "host_ip": "fd00::250", "protocol": "tcp", "mapping_source": "lan"},
+            True,
+        ),
+        (
+            "distinct macvlan IPs across two services",
+            {"project_dir": "a", "service_name": "dns1", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            {"project_dir": "b", "service_name": "dns2", "host_ip": "192.168.1.251", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "same macvlan IP TCP vs UDP",
+            {"project_dir": "a", "service_name": "dns1", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            {"project_dir": "b", "service_name": "dns2", "host_ip": "192.168.1.250", "protocol": "udp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "explicit identical host IP + macvlan IP",
+            {"project_dir": "a", "service_name": "web", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            True,
+        ),
+        (
+            "explicit identical IPv4-mapped host IP + macvlan IP",
+            {"project_dir": "a", "service_name": "web", "host_ip": "::ffff:192.168.1.250", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            True,
+        ),
+        (
+            "explicit identical host IP + macvlan IP TCP vs UDP",
+            {"project_dir": "a", "service_name": "web", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "udp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "explicit different host IP + macvlan IP",
+            {"project_dir": "a", "service_name": "web", "host_ip": "192.168.1.10", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "lan wildcard fallback empty host_ip + host wildcard",
+            {"project_dir": "a", "service_name": "web", "host_ip": "0.0.0.0", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": None, "protocol": "tcp", "mapping_source": "lan"},
+            True,
+        ),
+        (
+            "lan wildcard fallback 0.0.0.0 + host concrete IPv4",
+            {"project_dir": "a", "service_name": "web", "host_ip": "192.168.1.10", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "0.0.0.0", "protocol": "tcp", "mapping_source": "lan"},
+            True,
+        ),
+        (
+            "lan wildcard fallback 0.0.0.0 + host IPv6 loopback",
+            {"project_dir": "a", "service_name": "web", "host_ip": "::1", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "b", "service_name": "pihole", "host_ip": "0.0.0.0", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+        (
+            "same service host ports and lan IP never self-conflict",
+            {"project_dir": "a", "service_name": "web", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "ports"},
+            {"project_dir": "a", "service_name": "web", "host_ip": "192.168.1.250", "protocol": "tcp", "mapping_source": "lan"},
+            False,
+        ),
+    ]
+    for desc, a, b, expected in cases:
+        assert _compose_conflict([a, b]) is expected, f"failed (a, b): {desc}"
+        assert _compose_conflict([b, a]) is expected, f"failed (b, a): {desc}"
+
+    classified = _classify(
+        [],
+        [],
+        [
+            ComposePort(80, "proxy/compose.yml", "proxy", "nginx", host_ip="0.0.0.0", mapping_source="ports"),
+            ComposePort(80, "dns/compose.yml", "dns", "pihole", host_ip="192.168.1.250", mapping_source="lan"),
+        ],
+        [],
+        hidden_ports=[],
+        range_start=1,
+        range_end=65535,
+        include_hidden=False,
+        hidden_locked=False,
+    )
+    assert classified["ports"][0]["conflict"] is False
+
+
 def test_compose_keeps_distinct_host_ips():
     compose = [
         ComposePort(

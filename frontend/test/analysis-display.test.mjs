@@ -66,7 +66,7 @@ test('closed workbench terms render local labels and never use model prose', () 
   };
   assert.equal(display.problemText(problem, t), catalogs['zh-CN'].workbench.problem_project_declaration_without_live_mapping);
   assert.equal(display.resourceText(problem.resources[0], t), '端口 3000（TCP）');
-  assert.equal(t('report_link', { kind: '当前状态', scope: '端口 3000', time: 'now' }), '当前状态: 端口 3000, now');
+  assert.equal(t('report_link', { kind: '当前状态', scope: '端口 3000', time: 'now' }), '当前状态：端口 3000，now');
   assert.match(display.groupText(problem.relation.group, t), /同组 8 个端口中，2 个/);
   assert.equal(display.conclusionText({ conclusion: 'action_required', summary: { problem_count: 2 }, priority_queue: [problem] }, t), '发现 2 项问题。');
   assert.equal(display.actionText(problem.first_check.action, t), catalogs['zh-CN'].workbench.action_inspect_mapping);

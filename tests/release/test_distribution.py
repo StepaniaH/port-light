@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_dockerhub_links_resolve_to_release_tag_and_keep_screenshot():
     source = (ROOT / 'README.md').read_text(encoding='utf-8')
     rendered = render(source, 'v0.8.2')
+    assert 'src="https://raw.githubusercontent.com/StepaniaH/port-light/v0.8.2/docs/screenshots/demo.webp"' in rendered
     assert 'src="https://raw.githubusercontent.com/StepaniaH/port-light/v0.8.2/docs/screenshots/dashboard.png"' in rendered
     assert 'src="https://raw.githubusercontent.com/StepaniaH/port-light/v0.8.2/docs/sponsors/nodefinch.png"' in rendered
     assert '(https://github.com/StepaniaH/port-light/blob/v0.8.2/docs/cli.md)' in rendered

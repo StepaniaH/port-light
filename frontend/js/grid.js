@@ -1,15 +1,15 @@
 /* Grid view: summary bar, host columns, occupancy cells, filters/sort/search. */
 
-import { groupPorts, portRuns } from './port-groups.js?v=132';
-import { S } from './state.js?v=132';
-import { t, tx, collate, escapeHtml, safeHref } from './text.js?v=132';
-import { KIND_MATCHERS } from './kinds.js?v=132';
-import { isLease } from './leases.js?v=132';
-import { cardBindAddresses, summarizeBindAddresses } from './bind-addresses.js?v=132';
-import { scanWarningMarkup, scanWarningState, wireScanWarnings } from './scan-warning.js?v=132';
-import { appEl, grid, hostBoards, hostSwitcher, summary, detailPanel, searchInput, unhideBtn, syncHeaderHeight } from './dom.js?v=132';
-import { hasPeers, listedHosts, displayedHosts, usesFocusedHostView, hostById, hostName, dataForHost, portApiUrl } from './hosts.js?v=132';
-import { api } from './api.js?v=132';
+import { groupPorts, portRuns } from './port-groups.js?v=138';
+import { S } from './state.js?v=138';
+import { t, tx, collate, escapeHtml, safeHref } from './text.js?v=138';
+import { KIND_MATCHERS } from './kinds.js?v=138';
+import { isLease } from './leases.js?v=138';
+import { cardBindAddresses, summarizeBindAddresses } from './bind-addresses.js?v=138';
+import { scanWarningMarkup, scanWarningState, wireScanWarnings } from './scan-warning.js?v=138';
+import { appEl, grid, hostBoards, hostSwitcher, summary, detailPanel, searchInput, unhideBtn, syncHeaderHeight } from './dom.js?v=138';
+import { hasPeers, listedHosts, displayedHosts, usesFocusedHostView, hostById, hostName, dataForHost, portApiUrl } from './hosts.js?v=138';
+import { api } from './api.js?v=138';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 function safeStatus(status) {
@@ -23,14 +23,37 @@ function safeSummaryCount(value) {
 }
 
 const expandedRuns = new Set();
-const boardSizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
-  for (const { target } of entries) sizeHostBoard(target);
-});
-function sizeHostBoard(board) {
-  // One-pixel grid rows preserve masonry flow without leaving empty CSS columns.
-  const span = Math.ceil(board.getBoundingClientRect().height) + 16;
-  if (board.style.gridRowEnd !== 'span ' + span) board.style.gridRowEnd = 'span ' + span;
+
+function isSingleColumnBoards() {
+  if (usesFocusedHostView()) return true;
+  try {
+    return !!window.matchMedia('(max-width: 900px)').matches;
+  } catch (e) {
+    return false;
+  }
 }
+
+export function sizeHostBoards(boards) {
+  const list = Array.from(boards || (hostBoards ? hostBoards.querySelectorAll('.host-board') : []));
+  if (!list.length) return;
+  if (isSingleColumnBoards()) {
+    for (const board of list) {
+      if (board.style.gridRowEnd) board.style.gridRowEnd = '';
+    }
+    return;
+  }
+  // One-pixel grid rows preserve masonry flow without leaving empty CSS columns.
+  // Batch all height reads before any style writes to avoid forced reflow loops.
+  const spans = list.map(board => Math.ceil(board.getBoundingClientRect().height) + 16);
+  for (let i = 0; i < list.length; i++) {
+    const value = 'span ' + spans[i];
+    if (list[i].style.gridRowEnd !== value) list[i].style.gridRowEnd = value;
+  }
+}
+
+const boardSizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+  sizeHostBoards(entries.map(entry => entry.target));
+});
 
 
   export function syncFilterUI() {
@@ -235,10 +258,10 @@ function sizeHostBoard(board) {
         category: body.category,
         is_access_port: body.is_access_port,
       };
-      if (S.currentData && S.searchPortNum !== null && !S.knownRenderFrame) {
+      if ((S.currentData || hasPeers()) && S.searchPortNum !== null && !S.knownRenderFrame) {
         S.knownRenderFrame = requestAnimationFrame(function () {
           S.knownRenderFrame = 0;
-          if (S.currentData && S.searchPortNum !== null) render();
+          if ((S.currentData || hasPeers()) && S.searchPortNum !== null) render();
         });
       }
     }).catch(function () {
@@ -448,7 +471,18 @@ function sizeHostBoard(board) {
   }
 
   export function renderSummary(s) {
-    s = s || {};
+    if (!s) {
+      let html = '';
+      if (hasPeers()) {
+        html += '<span class="legend-host">' + escapeHtml(t('hosts.legendHost', { name: hostName(S.focusHostId) })) + '</span>';
+        const map = S.hostMaps[S.focusHostId];
+        if (!map || !map.error) {
+          html += '<span class="stat is-static">' + escapeHtml(t('hosts.loading')) + '</span>';
+        }
+      }
+      summary.innerHTML = html;
+      return;
+    }
     const warnings = scanWarningState(summary);
     function toggle(active, attrs, dot, n, label) {
       return '<button type="button" class="stat' + (active ? ' active' : '') + '" ' + attrs +
@@ -479,16 +513,103 @@ function sizeHostBoard(board) {
     wireScanWarnings(summary, warnings);
   }
 
+  function currentLocale() {
+    return window.PortLightI18n?.locale?.() || 'en';
+  }
+
+  function sampleDisplay(text) {
+    return text && window.PortLightI18n?.sampleText ? window.PortLightI18n.sampleText(text) : text;
+  }
+
+  function hostDisplayName(h) {
+    return sampleDisplay(h.name || h.id);
+  }
+
+  function hostDisplayDescription(h) {
+    return h.description ? sampleDisplay(h.description) : '';
+  }
+
+  function hostBoardIdentityHtml(h) {
+    const name = hostDisplayName(h);
+    const desc = hostDisplayDescription(h);
+    return '<h2 class="host-board-title" id="host-title-' + escapeHtml(h.id) + '">' +
+      escapeHtml(name) +
+      (h.local ? ' <span class="host-local">' + escapeHtml(t('hosts.thisMachine')) + '</span>' : '') +
+      '</h2>' +
+      (desc ? '<p class="host-board-description" title="' + escapeHtml(desc) + '">' +
+        escapeHtml(desc) + '</p>' : '');
+  }
+
+  function hostBoardShellHtml(h) {
+    const map = S.hostMaps[h.id] || {};
+    const cls = 'host-board' + (h.id === S.focusHostId ? ' is-active' : '') + (map.error ? ' is-error' : '');
+    return '<article class="' + cls +
+      '" data-host="' + escapeHtml(h.id) + '" aria-labelledby="host-title-' + escapeHtml(h.id) + '">' +
+      '<header class="host-board-head"><div class="host-board-identity">' +
+      hostBoardIdentityHtml(h) +
+      '</div><div class="host-board-pills scanner-dots" data-host-pills="' +
+      escapeHtml(h.id) + '"></div></header>' +
+      '<p class="host-board-counts" data-host-counts="' + escapeHtml(h.id) + '"></p>' +
+      '<div class="host-board-error hidden" hidden data-host-error="' + escapeHtml(h.id) + '">' +
+      '<div class="host-scan-notice"></div><button type="button" class="btn-secondary" data-host-retry="' +
+      escapeHtml(h.id) + '">' + escapeHtml(t('hosts.retry')) + '</button></div>' +
+      '<div class="host-grid" id="host-grid-' + escapeHtml(h.id) +
+      '" tabindex="-1" role="region" data-i18n-aria="grid.aria" aria-label="' + escapeHtml(t('grid.aria')) + '"></div></article>';
+  }
+
+  function hostGridSignature(h, map) {
+    const selectedHere = (S.selectedHostId || 'local') === h.id ? S.selectedPort : null;
+    return JSON.stringify({
+      data: map.data || null,
+      emptyError: !map.data && !!map.error,
+      hostName: hostDisplayName(h),
+      hostDesc: hostDisplayDescription(h),
+      statusFilter: S.statusFilter,
+      kindFilters: Array.from(S.kindFilters).sort(),
+      sortMode: S.sortMode,
+      groupMode: S.groupMode,
+      searchTerm: S.searchTerm,
+      searchPortNum: S.searchPortNum,
+      rangeStart: S.rangeStart,
+      rangeEnd: S.rangeEnd,
+      showHidden: S.showHidden,
+      selected: selectedHere,
+      settings: {
+        show_status_text: !!S.settings.show_status_text,
+        show_access_badge: !!S.settings.show_access_badge,
+        show_protocol_badge: !!S.settings.show_protocol_badge,
+        show_bind_addresses: !!S.settings.show_bind_addresses,
+        show_bind_ipv4: S.settings.show_bind_ipv4 !== false,
+        show_bind_ipv6: S.settings.show_bind_ipv6 !== false,
+        grid_density: S.settings.grid_density || 'standard',
+      },
+      searchCaches: S.searchPortNum !== null
+        ? { known: S.knownCache, locked: S.lockedHitCache[h.id + ':' + S.searchPortNum] || '' }
+        : null,
+      locale: currentLocale(),
+    });
+  }
+
   export function renderHostSwitcher() {
     if (!hostSwitcher) return;
-    const focused = hostSwitcher.contains(document.activeElement) && document.activeElement.getAttribute('data-host-switch');
-    hostSwitcher.innerHTML = listedHosts().map(function (h) {
+    const html = listedHosts().map(function (h) {
       const on = h.id === S.focusHostId;
-      return '<button type="button" class="host-chip' + (on ? ' active' : '') +
+      const map = S.hostMaps[h.id];
+      const err = !!(map && map.error);
+      const errTitle = err
+        ? ' title="' + escapeHtml(t(map.error === 'auth' ? 'hosts.authFailed' : 'hosts.unreachable')) + '"'
+        : '';
+      return '<button type="button" class="host-chip' + (on ? ' active' : '') + (err ? ' is-error' : '') +
         '" id="host-tab-' + escapeHtml(h.id) + '" role="tab" aria-controls="host-boards" tabindex="' + (on ? '0' : '-1') + '" aria-selected="' + (on ? 'true' : 'false') +
-        '" data-host-switch="' + escapeHtml(h.id) + '">' +
-        escapeHtml(h.name || h.id) + '</button>';
+        '" data-host-switch="' + escapeHtml(h.id) + '"' + errTitle + '>' +
+        escapeHtml(hostDisplayName(h)) +
+        (err ? '<span class="host-chip-error" aria-hidden="true"></span>' : '') +
+        '</button>';
     }).join('');
+    if (hostSwitcher._lastHtml === html && hostSwitcher.childNodes.length) return;
+    const focused = hostSwitcher.contains(document.activeElement) && document.activeElement.getAttribute('data-host-switch');
+    hostSwitcher.innerHTML = html;
+    hostSwitcher._lastHtml = html;
     if (focused) {
       const button = document.getElementById('host-tab-' + focused);
       if (button) button.focus({ preventScroll: true });
@@ -500,55 +621,114 @@ function sizeHostBoard(board) {
     const restore = snapshotGridFocus();
     const warnings = scanWarningState(hostBoards);
     const hosts = displayedHosts();
-    boardSizeObserver?.disconnect();
-    hostBoards.innerHTML = hosts.map(function (h) {
-      return '<article class="host-board' + (h.id === S.focusHostId ? ' is-active' : '') +
-        '" data-host="' + escapeHtml(h.id) + '" aria-labelledby="host-title-' + escapeHtml(h.id) + '">' +
-        '<header class="host-board-head"><div class="host-board-identity"><h2 class="host-board-title" id="host-title-' + escapeHtml(h.id) + '">' +
-        escapeHtml(h.name || h.id) +
-        (h.local ? ' <span class="host-local">' + escapeHtml(t('hosts.thisMachine')) + '</span>' : '') +
-        '</h2>' + (h.description ? '<p class="host-board-description" title="' + escapeHtml(h.description) + '">' +
-          escapeHtml(h.description) + '</p>' : '') + '</div><div class="host-board-pills scanner-dots" data-host-pills="' +
-        escapeHtml(h.id) + '"></div></header>' +
-        '<p class="host-board-counts" data-host-counts="' + escapeHtml(h.id) + '"></p>' +
-        '<div class="host-board-error hidden" hidden data-host-error="' + escapeHtml(h.id) + '">' +
-        '<div class="host-scan-notice"></div><button type="button" class="btn-secondary" data-host-retry="' +
-        escapeHtml(h.id) + '">' + escapeHtml(t('hosts.retry')) + '</button></div>' +
-        '<div class="host-grid" id="host-grid-' + escapeHtml(h.id) +
-        '" tabindex="-1" role="region" data-i18n-aria="grid.aria"></div></article>';
-    }).join('');
-    hosts.forEach(function (h) {
+    const existingBoards = Array.from(hostBoards.childNodes || []).filter(
+      el => el && el.tagName && el.tagName.toLowerCase() === 'article' && el.getAttribute && el.getAttribute('data-host') !== null
+    );
+    const canReuse = existingBoards.length === hosts.length &&
+      existingBoards.every((el, i) =>
+        el.getAttribute('data-host') === hosts[i].id &&
+        el.querySelector('.host-board-identity') &&
+        el.querySelector('.host-grid')
+      );
+    let boards;
+    if (canReuse) {
+      boards = existingBoards;
+    } else {
+      boardSizeObserver?.disconnect();
+      hostBoards.innerHTML = hosts.map(hostBoardShellHtml).join('');
+      boards = Array.from(hostBoards.childNodes || []).filter(
+        el => el && el.tagName && el.tagName.toLowerCase() === 'article'
+      );
+      for (const board of boards) boardSizeObserver?.observe(board);
+    }
+    const loc = currentLocale();
+    hosts.forEach(function (h, i) {
+      const board = boards[i];
+      if (!board) return;
       const map = S.hostMaps[h.id] || {};
-      const root = document.getElementById('host-grid-' + h.id);
-      const err = hostBoards.querySelector('[data-host-error="' + h.id + '"]');
-      const counts = hostBoards.querySelector('[data-host-counts="' + h.id + '"]');
-      const pills = hostBoards.querySelector('[data-host-pills="' + h.id + '"]');
-      if ((map.error || (map.data && scanUnavailable(map.data.summary))) && err) {
-        err.hidden = false;
-        err.classList.remove('hidden');
+      const nextClass = 'host-board' + (h.id === S.focusHostId ? ' is-active' : '') + (map.error ? ' is-error' : '');
+      if (board.className !== nextClass) board.className = nextClass;
+
+      const identity = board.querySelector('.host-board-identity');
+      const identityHtml = hostBoardIdentityHtml(h);
+      if (identity) {
+        if (canReuse && board._identityHtml !== identityHtml) {
+          identity.innerHTML = identityHtml;
+        }
+        board._identityHtml = identityHtml;
+      }
+
+      const root = board.querySelector('.host-grid');
+      const err = board.querySelector('[data-host-error="' + h.id + '"]');
+      const counts = board.querySelector('[data-host-counts="' + h.id + '"]');
+      const pills = board.querySelector('[data-host-pills="' + h.id + '"]');
+
+      const showErr = !!(map.error || (map.data && scanUnavailable(map.data.summary)));
+      if (err) {
+        err.hidden = !showErr;
+        err.className = showErr ? 'host-board-error' : 'host-board-error hidden';
         const notice = err.querySelector('.host-scan-notice');
         if (notice) {
-          if (!map.error) notice.innerHTML = scanWarningMarkup(map.data.summary, h.id, 'board');
-          else notice.textContent = t(map.error === 'auth' ? 'hosts.authFailed' : 'hosts.unreachable');
+          const noticeHtml = !showErr ? ''
+            : !map.error ? scanWarningMarkup(map.data.summary, h.id, 'board')
+            : escapeHtml(t(map.error === 'auth' ? 'hosts.authFailed' : 'hosts.unreachable'));
+          if (err._noticeHtml !== noticeHtml) {
+            notice.innerHTML = noticeHtml;
+            err._noticeHtml = noticeHtml;
+            if (showErr && !map.error) wireScanWarnings(err, warnings);
+          }
         }
         const retry = err.querySelector('[data-host-retry]');
-        if (retry) retry.disabled = !!S.hostRetrying[h.id];
+        if (retry) {
+          retry.disabled = !!S.hostRetrying[h.id];
+          const retryText = t('hosts.retry');
+          if (retry.textContent !== retryText) retry.textContent = retryText;
+        }
       }
-      if (map.data && map.data.summary && counts) {
-        counts.innerHTML = ['used', 'configured'].map(state => '<span>' +
-          escapeHtml(t('status.' + state)) + '<strong>' + escapeHtml(String(safeSummaryCount(map.data.summary[state]))) + '</strong></span>').join('');
+
+      if (counts) {
+        const countsHtml = map.data && map.data.summary
+          ? ['used', 'configured'].map(state => '<span>' +
+              escapeHtml(t('status.' + state)) + '<strong>' + escapeHtml(String(safeSummaryCount(map.data.summary[state]))) + '</strong></span>').join('')
+          : '';
+        if (counts._countsHtml !== countsHtml) {
+          counts.innerHTML = countsHtml;
+          counts._countsHtml = countsHtml;
+        }
       }
-      if (pills) renderScanners(map.scanners || {}, pills, map.data);
-      if (map.data && root) renderGrid(map.data.ports, root, map.data, h.id, restore);
-      else if (root && !map.error) {
-        root.innerHTML = '<div class="empty">' + escapeHtml(t('hosts.loading')) + '</div>';
+
+      if (pills) {
+        const pillsSig = JSON.stringify({
+          scanners: map.scanners || {},
+          summary: map.data && map.data.summary
+            ? {
+              sources: map.data.summary.sources || null,
+              stale: !!map.data.summary.stale,
+              compose_truncated: !!map.data.summary.compose_truncated,
+              compose_incomplete: !!map.data.summary.compose_incomplete,
+            }
+            : null,
+          locale: loc,
+        });
+        if (pills._pillsSig !== pillsSig) {
+          renderScanners(map.scanners || {}, pills, map.data);
+          pills._pillsSig = pillsSig;
+        }
+      }
+
+      if (root) {
+        const gridAria = t('grid.aria');
+        if (root.getAttribute('aria-label') !== gridAria) root.setAttribute('aria-label', gridAria);
+        const sig = hostGridSignature(h, map);
+        if (!canReuse || root._gridSig !== sig) {
+          root._gridSig = sig;
+          if (map.data) renderGrid(map.data.ports, root, map.data, h.id, restore);
+          else if (!map.error) root.innerHTML = '<div class="empty">' + escapeHtml(t('hosts.loading')) + '</div>';
+          else root.innerHTML = '';
+        }
       }
     });
-    for (const board of hostBoards.querySelectorAll('.host-board')) {
-      sizeHostBoard(board);
-      boardSizeObserver?.observe(board);
-    }
-    wireScanWarnings(hostBoards, warnings);
+    sizeHostBoards(boards);
   }
 
   export function showCopyToast(cell) {
@@ -603,12 +783,8 @@ function sizeHostBoard(board) {
       }
       renderHostBoards();
       const focused = dataForHost(S.focusHostId);
-      if (focused && focused.summary) {
-        S.currentData = focused;
-        renderSummary(focused.summary);
-      } else if (S.currentData && S.currentData.summary) {
-        renderSummary(S.currentData.summary);
-      }
+      S.currentData = focused || null;
+      renderSummary(focused ? focused.summary : null);
     } else {
       grid.hidden = false;
       grid.classList.remove('hidden');
@@ -622,7 +798,16 @@ function sizeHostBoard(board) {
         hostSwitcher.classList.add('hidden');
         hostSwitcher.innerHTML = '';
       }
-      if (!S.currentData) return;
+      if (!S.currentData || (S.currentData._hostId && S.currentData._hostId !== 'local')) {
+        S.currentData = dataForHost('local');
+      }
+      if (!S.currentData) {
+        renderSummary(null);
+        grid.innerHTML = '<div class="empty">' + escapeHtml(t(
+          S.hostMaps.local && S.hostMaps.local.error ? 'hosts.unreachable' : 'hosts.loading'
+        )) + '</div>';
+        return;
+      }
       renderSummary(S.currentData.summary);
       renderGrid(S.currentData.ports, grid, S.currentData, 'local');
     }
@@ -635,6 +820,11 @@ function sizeHostBoard(board) {
     hostId = hostId || 'local';
     ports = ports || [];
     let displayPorts;
+
+    const hostInfo = hasPeers() ? hostById(hostId) : null;
+    const hostSearchTokens = hasPeers()
+      ? [hostName(hostId), hostInfo ? hostDisplayDescription(hostInfo) : '']
+      : [];
 
     if (S.searchPortNum !== null) {
       displayPorts = buildSearchContext(ports, S.searchPortNum, dataCtx, hostId).filter(function (p) {
@@ -664,6 +854,7 @@ function sizeHostBoard(board) {
             p.pid ? String(p.pid) : '', (p.ips || []).join(' '),
             p.known_service ? (p.known_service.category || '') : '',
             ...(p.urls || []),
+            ...hostSearchTokens,
           ].join(' ').toLowerCase();
           if (!haystack.includes(S.searchTerm)) return false;
         }

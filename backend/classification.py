@@ -429,13 +429,30 @@ def proto_family(proto: str | None) -> str:
     return proto_family_of(proto)
 
 
+def _compose_entries_conflict(
+    ip_a: str | None,
+    source_a: str | None,
+    ip_b: str | None,
+    source_b: str | None,
+) -> bool:
+    lan_a = source_a == "lan"
+    lan_b = source_b == "lan"
+    if lan_a == lan_b:
+        return binds_overlap(ip_a, ip_b)
+    lan_ip, host_ip = (ip_a, ip_b) if lan_a else (ip_b, ip_a)
+    lan_key = bind_key(lan_ip)
+    if lan_key in ("*", "0.0.0.0"):
+        return binds_overlap(ip_a, ip_b)
+    return bind_key(host_ip) == lan_key
+
+
 def compose_conflict(composes: list[dict]) -> bool:
     """True when distinct Compose services publish the same port+protocol on overlapping binds."""
-    by_service: dict[tuple[str, str], list[tuple[str | None, str]]] = {}
+    by_service: dict[tuple[str, str], list[tuple[str | None, str, str | None]]] = {}
     for row in composes:
         key = (row.get("project_dir") or "", row.get("service_name") or "")
         by_service.setdefault(key, []).append(
-            (row.get("host_ip"), proto_family(row.get("protocol"))),
+            (row.get("host_ip"), proto_family(row.get("protocol")), row.get("mapping_source")),
         )
     groups = list(by_service.values())
     if len(groups) < 2:
@@ -443,9 +460,9 @@ def compose_conflict(composes: list[dict]) -> bool:
     for i, binds_a in enumerate(groups):
         for binds_b in groups[i + 1 :]:
             if any(
-                pa == pb and binds_overlap(a, b)
-                for a, pa in binds_a
-                for b, pb in binds_b
+                pa == pb and _compose_entries_conflict(a, sa, b, sb)
+                for a, pa, sa in binds_a
+                for b, pb, sb in binds_b
             ):
                 return True
     return False
@@ -526,6 +543,7 @@ def guess_url_host(ips: list[str], configured: str) -> str:
 
 
 WEB_URL_PORTS = (80, 443, 8080, 8443)
+HTTPS_PORTS = frozenset({443, 8006, 8007, 8443, 9443})
 
 
 def fallback_url_hosts(
@@ -669,7 +687,7 @@ def collect_urls(
         if scheme_pref in ("http", "https"):
             scheme = scheme_pref
         else:
-            scheme = "https" if port in (443, 8443, 9443) or "HTTPS" in name else "http"
+            scheme = "https" if port in HTTPS_PORTS or "HTTPS" in name else "http"
         if port in NO_HTTP_PORTS:
             return urls
         host = host_for_url(host)

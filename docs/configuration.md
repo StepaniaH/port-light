@@ -23,11 +23,13 @@ Precedence defaults to `built-in default < environment variable < /data/port_lig
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PORT_RANGE_START` | `1` | Start of the range used for the **free** summary count. |
-| `PORT_RANGE_END` | `9999` | End of the free-count range. |
+| `PORT_RANGE_START` | `1` | Start of the dashboard range and **free** summary count. |
+| `PORT_RANGE_END` | `9999` | End of the dashboard range and **free** summary count. |
 | `PORT_LIGHT_DATA_DIR` | `/data` | Manual ports, hidden list, and saved settings (JSON). |
 | `PORT_LIGHT_PORT` | `2100` | HTTP port inside the container. |
 | `CUSTOM_PORTS_FILE` | `/data/custom_ports.json` | Extra / overriding port names. Env-only. |
+
+> Automatic port suggestions (`GET /api/ports/suggest`) and reservations (`POST /api/reservations`) always enforce a lower bound of `>= 1024` when both `start` and `rule` are omitted, returning `400` if `end` or `PORT_RANGE_END` is below `1024` (requiring an explicit `start` or `rule` for privileged `< 1024` ranges). `PORT_RANGE_START`–`PORT_RANGE_END` (`1–9999`) still governs the dashboard map, and explicit `start` or `rule` bounds are honored verbatim.
 
 ### Appearance and dashboard cards
 

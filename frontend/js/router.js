@@ -1,10 +1,10 @@
 /* Hash router: #/, #/settings/:panel(/:analysisSection), #/port/:n, #/h/:host(/port/:n). */
 
-import { S, SETTINGS_PANELS } from './state.js?v=132';
-import { settingsBtn, appEl, syncHeaderHeight } from './dom.js?v=132';
-import { hostById, hasPeers, usesFocusedHostView } from './hosts.js?v=132';
-import { applyPendingGridFocus, syncAddButton } from './grid.js?v=132';
-import { closeDetail, showPortDetail } from './detail.js?v=132';
+import { S, SETTINGS_PANELS } from './state.js?v=138';
+import { settingsBtn, appEl, syncHeaderHeight } from './dom.js?v=138';
+import { hostById, hasPeers, usesFocusedHostView } from './hosts.js?v=138';
+import { applyPendingGridFocus, syncAddButton } from './grid.js?v=138';
+import { closeDetail, showPortDetail } from './detail.js?v=138';
 
 
   export function parseHash(hash) {
@@ -45,12 +45,28 @@ import { closeDetail, showPortDetail } from './detail.js?v=132';
     return { name: 'grid', hostId: hostId };
   }
 
+  function replaceHash(want) {
+    if ((location.hash || '') === want) return;
+    if (typeof history !== 'undefined' && history && typeof history.replaceState === 'function') {
+      history.replaceState(null, '', want);
+    } else {
+      location.hash = want;
+    }
+  }
+
   export function parseRoute() {
     return parseHash(location.hash);
   }
 
   export function applyRoute({ render, refresh, settingsPage, doctorPage, managementPage, workspacePage }) {
-    const next = parseRoute();
+    const parsed = parseRoute();
+    const unknownHost = !!(
+      (parsed.name === 'grid' || parsed.name === 'port') &&
+      parsed.hostId &&
+      parsed.hostId !== 'local' &&
+      !hostById(parsed.hostId)
+    );
+    const next = unknownHost ? { name: 'grid', hostId: 'local' } : parsed;
     const prev = S.route.name;
     const previousPanel = S.settingsPanel;
     const previousHostId = S.focusHostId;
@@ -106,7 +122,7 @@ import { closeDetail, showPortDetail } from './detail.js?v=132';
       S.settingsPanel = S.route.section || 'appearance';
       const want = '#/settings/' + S.settingsPanel +
         (S.settingsPanel === 'analysis' && S.route.analysisSection ? '/' + S.route.analysisSection : '');
-      if ((location.hash || '') !== want) history.replaceState(null, '', want);
+      replaceHash(want);
       if (prev === 'settings') {
         settingsPage.show(S.settingsPanel, previousPanel !== S.settingsPanel);
         return;
@@ -122,6 +138,11 @@ import { closeDetail, showPortDetail } from './detail.js?v=132';
     }
     if (['settings', 'doctor', 'manage', 'workspace'].includes(prev)) refresh();
     const resolvedHostId = S.route.hostId && hostById(S.route.hostId) ? S.route.hostId : 'local';
+    if (unknownHost) {
+      replaceHash('#/');
+    } else if (resolvedHostId === 'local' && String(location.hash || '').startsWith('#/h/')) {
+      replaceHash(S.route.name === 'port' ? '#/port/' + S.route.port : '#/');
+    }
     S.focusHostId = resolvedHostId;
     if (usesFocusedHostView() && S.focusHostId !== previousHostId) refresh();
     if (S.route.name === 'port') {
@@ -132,7 +153,8 @@ import { closeDetail, showPortDetail } from './detail.js?v=132';
       else showPortDetail(S.route.port);
       return;
     }
+    if (unknownHost) S.selectedHostId = 'local';
     closeDetail(true);
-    if (S.currentData || hasPeers()) render();
+    if (unknownHost || S.currentData || hasPeers() || ['settings', 'doctor', 'manage', 'workspace'].includes(prev)) render();
     applyPendingGridFocus();
   }

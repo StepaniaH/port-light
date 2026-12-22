@@ -4,12 +4,16 @@
   'use strict';
 
   var SUPPORTED = ['en', 'fr', 'de', 'es', 'zh-CN', 'zh-TW', 'ja'];
-  var CACHE_BUST = '132';
+  var CACHE_BUST = '138';
   var cache = {};
+  var inflight = {};
   var dict = {};
   var locale = 'en';
   var fallback = {};
   var sampleKeys = new Map();
+  var loadGen = 0;
+  var initialLocale = null;
+  var initialLoad = null;
 
   function setSampleCopies(catalogs) {
     sampleKeys.clear();
@@ -148,28 +152,44 @@
 
   function fetchLocale(code) {
     if (cache[code]) return Promise.resolve(cache[code]);
-    return fetch('/static/locales/' + code + '.json?v=' + CACHE_BUST, { credentials: 'same-origin' })
+    if (inflight[code]) return inflight[code];
+    inflight[code] = fetch('/static/locales/' + code + '.json?v=' + CACHE_BUST, { credentials: 'same-origin' })
       .then(function (res) {
         if (!res.ok) throw new Error('locale ' + code);
         return res.json();
       })
       .then(function (data) {
         cache[code] = data;
+        delete inflight[code];
         return data;
+      }, function (err) {
+        delete inflight[code];
+        throw err;
       });
+    return inflight[code];
   }
 
   function load(pref) {
     var next = resolve(pref);
+    if (initialLoad && next === initialLocale) {
+      return initialLoad;
+    }
+    initialLoad = null;
+    initialLocale = null;
+    var gen = ++loadGen;
     var jobs = [fetchLocale(next)];
     if (next !== 'en' && !cache.en) jobs.push(fetchLocale('en'));
     return Promise.all(jobs).then(function () {
+      if (gen !== loadGen) return locale;
       locale = next;
       dict = cache[next] || cache.en || {};
       fallback = cache.en || dict;
       applyDom();
       return locale;
     }).catch(function () {
+      if (gen !== loadGen) return locale;
+      initialLoad = null;
+      initialLocale = null;
       locale = 'en';
       dict = cache.en || {};
       fallback = dict;
@@ -190,4 +210,13 @@
     applySampleCopies: applySampleCopies,
     locale: function () { return locale; },
   };
+
+  if (typeof fetch === 'function') {
+    try {
+      var bootLocale = resolve();
+      var bootPromise = load(bootLocale);
+      initialLocale = bootLocale;
+      initialLoad = bootPromise;
+    } catch (e) {}
+  }
 })(window);
