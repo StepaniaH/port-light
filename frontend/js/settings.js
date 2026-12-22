@@ -1,23 +1,23 @@
-import { automationCardsHtml, ensureAutomationDelegates, rerenderAutomationCards } from './settings-automation.js?v=137';
-export { automationCardsHtml, releaseLease, rerenderAutomationCards, ensureAutomationDelegates } from './settings-automation.js?v=137';
-import { closeLocaleMenu, syncLocaleTrigger, renderLocaleList, renderModePicker, currentMode, renderPalettePicker, syncPaletteAvailability } from './settings-appearance.js?v=137';
-export { localeCopyHtml, closeLocaleMenu, moveLocaleHighlight, syncLocaleTrigger, renderLocaleList, renderModePicker, currentMode, renderPalettePicker, syncPaletteAvailability } from './settings-appearance.js?v=137';
-import { choiceLabel, settingsCard, kvRow } from './settings-format.js?v=137';
-export { choiceLabel, settingsCard, kvRow } from './settings-format.js?v=137';
-import { renderPeersEditor as renderPeersEditorView, readPeersDraftFromForm, peersPayload, syncSavedPeerRows, testPeerConnection } from './settings-peers.js?v=137';
-export { readPeersDraftFromForm, peersPayload, syncSavedPeerRows } from './settings-peers.js?v=137';
+import { automationCardsHtml, ensureAutomationDelegates, rerenderAutomationCards } from './settings-automation.js?v=138';
+export { automationCardsHtml, releaseLease, rerenderAutomationCards, ensureAutomationDelegates } from './settings-automation.js?v=138';
+import { closeLocaleMenu, syncLocaleTrigger, renderLocaleList, renderModePicker, currentMode, renderPalettePicker, syncPaletteAvailability } from './settings-appearance.js?v=138';
+export { localeCopyHtml, closeLocaleMenu, moveLocaleHighlight, syncLocaleTrigger, renderLocaleList, renderModePicker, currentMode, renderPalettePicker, syncPaletteAvailability } from './settings-appearance.js?v=138';
+import { choiceLabel, settingsCard, kvRow } from './settings-format.js?v=138';
+export { choiceLabel, settingsCard, kvRow } from './settings-format.js?v=138';
+import { renderPeersEditor as renderPeersEditorView, readPeersDraftFromForm, peersPayload, syncSavedPeerRows, testPeerConnection } from './settings-peers.js?v=138';
+export { readPeersDraftFromForm, peersPayload, syncSavedPeerRows } from './settings-peers.js?v=138';
 /* Settings panels, locale menu, theme picker, and peers editor. */
 
-import { S, SETTINGS_PANELS, LIVE_APPLY_KEYS, CARD_FIELD_KEYS, CUSTOM_PREFIX, applyAppearance, persistAppearance, saveView } from './state.js?v=137';
-import { t, escapeHtml, errorText } from './text.js?v=137';
-import { rangeStartInput, rangeEndInput } from './dom.js?v=137';
-import { api, fetchHosts, fetchSettings } from './api.js?v=137';
-import { reconcileHostCatalog } from './hosts.js?v=137';
-import { bindAddressView } from './grid.js?v=137';
-import { recommendedPeerLimit, refreshChoices } from './fleet.js?v=137';
-import { analysisCardsHtml, closeAnalysisSettings, rerenderAnalysis, syncAnalysisSettings } from './settings-analysis.js?v=137';
-import { supporterCardsHtml, ensureSupporterDelegates, rerenderSupporter, syncSupporterMeta, clearSupporterPreview } from './settings-supporter.js?v=137';
-import { syncSupporterHeader } from './supporter-header.js?v=137';
+import { S, SETTINGS_PANELS, LIVE_APPLY_KEYS, CARD_FIELD_KEYS, CUSTOM_PREFIX, applyAppearance, persistAppearance, saveView } from './state.js?v=138';
+import { t, escapeHtml, errorText } from './text.js?v=138';
+import { rangeStartInput, rangeEndInput } from './dom.js?v=138';
+import { api, fetchHosts, fetchSettings } from './api.js?v=138';
+import { reconcileHostCatalog } from './hosts.js?v=138';
+import { bindAddressView } from './grid.js?v=138';
+import { recommendedPeerLimit, refreshChoices } from './fleet.js?v=138';
+import { analysisCardsHtml, closeAnalysisSettings, rerenderAnalysis, syncAnalysisSettings } from './settings-analysis.js?v=138';
+import { supporterCardsHtml, ensureSupporterDelegates, rerenderSupporter, syncSupporterMeta, clearSupporterPreview } from './settings-supporter.js?v=138';
+import { syncSupporterHeader } from './supporter-header.js?v=138';
 
 const BIND_FAMILY_KEYS = ['show_bind_ipv4', 'show_bind_ipv6'];
 const statusTimers = {};

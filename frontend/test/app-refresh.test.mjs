@@ -29,7 +29,7 @@ function createApp(fetchOccupancy, options = {}) {
   };
   const app = runInNewContext(coordinator + '\n({loadPorts, tick, startEventStream, syncEventStream, inFlight: () => refreshInFlight})', {
     S, refreshFleet, hasPeers: options.hasPeers || (() => true), usesFocusedHostView: () => false,
-    listedHosts: () => ['local', 'peer1', 'peer2', 'peer3'].map(id => ({ id })),
+    listedHosts: options.listedHosts || (() => ['local', 'peer1', 'peer2', 'peer3'].map(id => ({ id }))),
     fetchPorts: options.fetchPorts || (opts => fetchOccupancy('local', opts)),
     fetchHostOccupancy: fetchOccupancy,
     fetchHostHealth: options.fetchHostHealth || (async () => ({ scanners: {} })),
@@ -430,4 +430,54 @@ test('single-host loadPorts and tick keep S.hostMaps.local synchronized with S.c
   mode = 'fail';
   await app.tick();
   assert.equal(S.hostMaps.local.error, 'down', 'single-host failure must record S.hostMaps.local.error = down');
+});
+
+test('delayed health response from old peer URL cannot write stale occupancy back after same-ID URL change', async () => {
+  let peerUrl = 'http://10.0.0.2:2100';
+  let releaseOldHealth;
+  const oldPeerData = {
+    ports: [{ port: 8080, status: 'used', manual_label: 'FROM-A' }],
+    summary: { scan_complete: true, hidden_locked: false },
+  };
+  const { S, app } = createApp(
+    async id => {
+      if (id === 'local') return { ok: true, data };
+      if (peerUrl === 'http://10.0.0.2:2100') return { ok: true, data: oldPeerData };
+      return { ok: false };
+    },
+    {
+      listedHosts: () => [{ id: 'local' }, { id: 'peer1', url: peerUrl }],
+      fetchHostHealth: id => {
+        if (id === 'peer1' && peerUrl === 'http://10.0.0.2:2100' && !releaseOldHealth) {
+          return new Promise(resolve => { releaseOldHealth = resolve; });
+        }
+        return Promise.resolve(peerUrl === 'http://10.0.0.2:2100' ? { scanners: { docker: true } } : null);
+      },
+    },
+  );
+  S.focusHostId = 'peer1';
+  S.currentData = null;
+
+  // 1. Start sweep against Host A: occupancy resolves with FROM-A while health hangs.
+  const firstSweep = app.loadPorts();
+  await settle();
+  await settle();
+  assert.equal(typeof releaseOldHealth, 'function');
+
+  // 2. User edits peer1's URL to unreachable Host B under the same peer ID (evicting S.hostMaps.peer1).
+  peerUrl = 'http://10.0.0.99:2100';
+  delete S.hostMaps.peer1;
+  S.currentData = null;
+
+  // 3. Delayed Host A health response finally arrives before any new refresh runs.
+  releaseOldHealth({ scanners: { docker: true } });
+  await firstSweep;
+  assert.equal(S.hostMaps.peer1, undefined, 'stale Promise.all closure must not repopulate S.hostMaps.peer1 with FROM-A');
+  assert.equal(S.currentData, null);
+
+  // 4. Subsequent refresh against unreachable Host B records error=down with zero stale FROM-A data.
+  await app.tick();
+  assert.equal(S.hostMaps.peer1?.error, 'down');
+  assert.equal(S.hostMaps.peer1?.data, undefined);
+  assert.equal(S.currentData, null);
 });

@@ -1,9 +1,9 @@
 /* Local reservation ownership, allocation rules, and Compose conflict review. */
-import { S } from './state.js?v=137';
-import { hostName } from './hosts.js?v=137';
-import { api } from './api.js?v=137';
-import { t, escapeHtml } from './text.js?v=137';
-import { copyReportText } from './doctor.js?v=137';
+import { S } from './state.js?v=138';
+import { hostName } from './hosts.js?v=138';
+import { api } from './api.js?v=138';
+import { t, escapeHtml } from './text.js?v=138';
+import { copyReportText } from './doctor.js?v=138';
 
 const storageKey = 'port-light-reservation-session';
 const e = escapeHtml;

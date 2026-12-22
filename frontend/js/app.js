@@ -1,30 +1,30 @@
 /* Port-Light frontend */
 
-import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=137';
-import { errorText, escapeHtml, t } from './text.js?v=137';
-import { moveChipFocus, trapTab } from './a11y.js?v=137';
+import { S, applyTheme, applyAppearance, hydrateCachedAppearance, saveView } from './state.js?v=138';
+import { errorText, escapeHtml, t } from './text.js?v=138';
+import { moveChipFocus, trapTab } from './a11y.js?v=138';
 import {
   grid, hostBoards, hostSwitcher, summary,
   detailPanel, detailBackdrop,
   searchInput, rangeStartInput, rangeEndInput,
   sortSelect, unhideBtn,
   syncHeaderHeight, markRefreshed, setSyncError,
-} from './dom.js?v=137';
-import { openModal, closeModals, modalOpen } from './modal.js?v=137';
-import { applyRoute as updateRoute } from './router.js?v=137';
-import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=137';
-import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=137';
-import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash, reconcileHostCatalog } from './hosts.js?v=137';
-import { refreshFleet } from './fleet.js?v=137';
-import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=137';
-import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=137';
-import { mountManagementPage } from './management.js?v=137';
-import { mountActionMenu } from './action-menu.js?v=137';
-import { mountDoctorPage } from './doctor.js?v=137';
-import { renderUiLinks } from './ui-links.js?v=137';
-import { mountWorkspacePage } from './workspace.js?v=137';
-import { observeSelects, enhanceSelects } from './select.js?v=137';
-import { syncSupporterHeader } from './supporter-header.js?v=137';
+} from './dom.js?v=138';
+import { openModal, closeModals, modalOpen } from './modal.js?v=138';
+import { applyRoute as updateRoute } from './router.js?v=138';
+import { render as renderGridView, renderScanners, portFromList, showCopyToast, syncFilterUI, syncHiddenButton, gridRootFrom, moveGridFocus, sizeHostBoards } from './grid.js?v=138';
+import { api, fetchMeta, fetchHosts, fetchSettings, fetchPorts, fetchHostOccupancy, fetchHostHealth } from './api.js?v=138';
+import { hasPeers, listedHosts, hostById, dataForHost, occupancyFingerprint, gridHash, portHash, reconcileHostCatalog } from './hosts.js?v=138';
+import { refreshFleet } from './fleet.js?v=138';
+import { configureDetail, closeDetail, showPortDetail, syncOpenDetail, syncDetailModal, unlockHidden, addManualPort } from './detail.js?v=138';
+import { applyServerSettings, mountSettingsPage, moveLocaleHighlight } from './settings.js?v=138';
+import { mountManagementPage } from './management.js?v=138';
+import { mountActionMenu } from './action-menu.js?v=138';
+import { mountDoctorPage } from './doctor.js?v=138';
+import { renderUiLinks } from './ui-links.js?v=138';
+import { mountWorkspacePage } from './workspace.js?v=138';
+import { observeSelects, enhanceSelects } from './select.js?v=138';
+import { syncSupporterHeader } from './supporter-header.js?v=138';
 
 (function () {
   'use strict';
@@ -51,15 +51,29 @@ import { syncSupporterHeader } from './supporter-header.js?v=137';
     }
   }
 
+  let loadGeneration = 0;
+
+  function hostIdentity(hostId) {
+    if (hostId === 'local') return 'local';
+    const hosts = listedHosts();
+    for (let i = 0; i < hosts.length; i++) {
+      const h = hosts[i];
+      if (h && h.id === hostId) {
+        return h.id + '\0' + String(h.url || '') + '\0' + String(h.username || '') + '\0' + (h.has_auth ? '1' : '0');
+      }
+    }
+    return null;
+  }
+
   async function updateHostHealth(hostId) {
+    const identity = hostIdentity(hostId);
+    if (!identity) return;
     const body = await fetchHostHealth(hostId);
-    if (body) {
+    if (body && hostIdentity(hostId) === identity) {
       if (!S.hostMaps[hostId]) S.hostMaps[hostId] = {};
       S.hostMaps[hostId].scanners = body.scanners || {};
     }
   }
-
-  let loadGeneration = 0;
 
   function onWorkspacePage() {
     return ['settings', 'doctor', 'manage', 'workspace'].includes(S.route.name);
@@ -79,8 +93,10 @@ import { syncSupporterHeader } from './supporter-header.js?v=137';
   async function loadAllOccupancy(opts, generation) {
     if (opts && opts.isolated) {
       const targetId = opts.hostId || S.focusHostId || 'local';
+      const identity = hostIdentity(targetId);
+      if (!identity) return null;
       const result = await fetchHostOccupancy(targetId, opts);
-      if (generation !== loadGeneration || !result || result.stale || !result.ok) return null;
+      if (generation !== loadGeneration || hostIdentity(targetId) !== identity || !result || result.stale || !result.ok) return null;
       return result.data || null;
     }
     let ids = listedHosts().map(function (h) { return h.id; });
@@ -91,21 +107,22 @@ import { syncSupporterHeader } from './supporter-header.js?v=137';
       if (focusIndex > 0) ids.unshift(ids.splice(focusIndex, 1)[0]);
     }
     const results = await refreshFleet(ids, async function (id) {
-      if (generation !== loadGeneration) return { id, stale: true };
+      const identity = hostIdentity(id);
+      if (generation !== loadGeneration || !identity) return { id, stale: true };
       const eagerHealth = !(S.hostMaps[id] && S.hostMaps[id].scanners) || !!(opts && opts.manual);
       const [occupancy, initialHealth] = await Promise.all([
         fetchHostOccupancy(id, opts),
         eagerHealth ? fetchHostHealth(id) : Promise.resolve(null),
       ]);
-      if (generation !== loadGeneration) return { id, stale: true };
+      if (generation !== loadGeneration || hostIdentity(id) !== identity) return { id, stale: true };
       const result = occupancy;
-      if (!S.hostMaps[id]) S.hostMaps[id] = {};
       if (!result || result.stale) return { id, stale: true };
       let health = initialHealth;
       if (!eagerHealth && (!result.ok || !result.unchanged || summaryNeedsHealth(result.data))) {
         health = await fetchHostHealth(id);
-        if (generation !== loadGeneration) return { id, stale: true };
+        if (generation !== loadGeneration || hostIdentity(id) !== identity) return { id, stale: true };
       }
+      if (!S.hostMaps[id]) S.hostMaps[id] = {};
       if (health) S.hostMaps[id].scanners = health.scanners || {};
       if (result.ok) {
         if (result.data) S.hostMaps[id].data = result.data;
@@ -192,7 +209,10 @@ import { syncSupporterHeader } from './supporter-header.js?v=137';
     if (btn) btn.disabled = true;
     let shouldRender = false;
     try {
+      const identity = hostIdentity(hostId);
+      if (!identity) return;
       const result = await fetchHostOccupancy(hostId);
+      if (hostIdentity(hostId) !== identity) return;
       if (!S.hostMaps[hostId]) S.hostMaps[hostId] = {};
       if (result && !result.stale) {
         if (result.unchanged) {
@@ -206,6 +226,7 @@ import { syncSupporterHeader } from './supporter-header.js?v=137';
       }
       if (!result || result.stale) return;
       await updateHostHealth(hostId);
+      if (hostIdentity(hostId) !== identity) return;
       S.occupancyKey = occupancyFingerprint();
       if (hostId === S.focusHostId) {
         S.currentData = dataForHost(S.focusHostId) || null;

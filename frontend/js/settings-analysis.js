@@ -1,8 +1,8 @@
 /* The local AI connection panel owns its requests and clears keys on exit. */
-import { S } from './state.js?v=137';
-import { t } from './text.js?v=137';
-import { enhanceSelects } from './select.js?v=137';
-import { settingsAssets } from './extension-assets.js?v=137';
+import { S } from './state.js?v=138';
+import { t } from './text.js?v=138';
+import { enhanceSelects } from './select.js?v=138';
+import { settingsAssets } from './extension-assets.js?v=138';
 
 let active;
 export function closeAnalysisSettings() {

@@ -1,10 +1,10 @@
 /* Optional local modules use the same shell, appearance and navigation as core views. */
-import { S } from './state.js?v=137';
-import { t } from './text.js?v=137';
-import { enhanceSelects } from './select.js?v=137';
-import { workspaceAssets } from './extension-assets.js?v=137';
+import { S } from './state.js?v=138';
+import { t } from './text.js?v=138';
+import { enhanceSelects } from './select.js?v=138';
+import { workspaceAssets } from './extension-assets.js?v=138';
 
-export { workspaceAssets } from './extension-assets.js?v=137';
+export { workspaceAssets } from './extension-assets.js?v=138';
 
 export function getHiddenUnlock() {
   if (S.hiddenUnlock) return String(S.hiddenUnlock);

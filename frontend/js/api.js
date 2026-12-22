@@ -1,7 +1,7 @@
 /* HTTP requests and conditional occupancy fetches. */
 
-import { S } from './state.js?v=137';
-import { occupancyUrl, stampHostProvenance, registerHostRequestPruner } from './hosts.js?v=137';
+import { S } from './state.js?v=138';
+import { occupancyUrl, stampHostProvenance, registerHostRequestPruner } from './hosts.js?v=138';
 
   export function apiHeaders(extra) {
     const headers = Object.assign({}, extra || {});
@@ -15,9 +15,9 @@ import { occupancyUrl, stampHostProvenance, registerHostRequestPruner } from './
     }));
     return res;
   }
-  async function fetchJson(url) {
+  async function fetchJson(url, opts) {
     try {
-      const res = await api(url);
+      const res = await api(url, opts);
       return res.ok ? await res.json() : null;
     } catch (err) {
       return null;
@@ -26,8 +26,27 @@ import { occupancyUrl, stampHostProvenance, registerHostRequestPruner } from './
   export function fetchMeta() { return fetchJson('/api/meta'); }
   export function fetchSettings() { return fetchJson('/api/settings'); }
   export function fetchDoctor() { return fetchJson('/api/doctor'); }
-  export function fetchHostHealth(hostId) {
-    return fetchJson(hostId === 'local' ? '/api/health' : '/api/hosts/' + encodeURIComponent(hostId) + '/health');
+  const occupancyRequests = new Map();
+  const isolatedControllers = new Map();
+  const healthControllers = new Map();
+
+  export async function fetchHostHealth(hostId) {
+    const key = hostId || 'local';
+    const controller = new AbortController();
+    let active = healthControllers.get(key);
+    if (!active) {
+      active = new Set();
+      healthControllers.set(key, active);
+    }
+    active.add(controller);
+    try {
+      const url = key === 'local' ? '/api/health' : '/api/hosts/' + encodeURIComponent(key) + '/health';
+      const body = await fetchJson(url, { signal: controller.signal });
+      return controller.signal.aborted ? null : body;
+    } finally {
+      active.delete(controller);
+      if (!active.size && healthControllers.get(key) === active) healthControllers.delete(key);
+    }
   }
   export async function fetchHosts() {
     const body = await fetchJson('/api/hosts');
@@ -39,8 +58,6 @@ import { occupancyUrl, stampHostProvenance, registerHostRequestPruner } from './
       max_peers: Number(body.max_peers) || 32,
     };
   }
-  const occupancyRequests = new Map();
-  const isolatedControllers = new Map();
 
   export function pruneHostRequests(allowedIds, opts) {
     const allowed = allowedIds instanceof Set ? allowedIds : new Set(allowedIds || []);
@@ -55,6 +72,14 @@ import { occupancyUrl, stampHostProvenance, registerHostRequestPruner } from './
       if (!allowed.has(key) || (resetLocal && key === 'local')) {
         try { controller.abort(); } catch (e) {}
         isolatedControllers.delete(key);
+      }
+    }
+    for (const [key, controllers] of Array.from(healthControllers.entries())) {
+      if (!allowed.has(key) || (resetLocal && key === 'local')) {
+        for (const controller of Array.from(controllers)) {
+          try { controller.abort(); } catch (e) {}
+        }
+        healthControllers.delete(key);
       }
     }
   }

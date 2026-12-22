@@ -1,19 +1,19 @@
 /* Port detail drawer: desktop side panel, mobile modal, hide/unhide actions. */
 
-import { S, saveView } from './state.js?v=137';
-import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=137';
-import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=137';
-import { trapTab } from './a11y.js?v=137';
-import { api, fetchHostOccupancy } from './api.js?v=137';
-import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost, stampHostProvenance } from './hosts.js?v=137';
-import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=137';
+import { S, saveView } from './state.js?v=138';
+import { t, tx, escapeHtml, safeHref, errorText } from './text.js?v=138';
+import { appEl, detailPanel, detailBackdrop, detailContent, unhideBtn, syncHeaderHeight } from './dom.js?v=138';
+import { trapTab } from './a11y.js?v=138';
+import { api, fetchHostOccupancy } from './api.js?v=138';
+import { portApiUrl, hasPeers, listedHosts, hostName, gridHash, portHash, dataForHost, stampHostProvenance } from './hosts.js?v=138';
+import { isLease, remainingSeconds, fmtRemaining } from './leases.js?v=138';
 import {
   render, syncHiddenButton, getKnownForFree, hiddenOccupancy, buildSearchContext,
   getCellLabel, showCopyToast, applyPendingGridFocus, freeStub, pendingStub,
   portFromList,
-} from './grid.js?v=137';
-import { closeModals, modalOpen, openModal } from './modal.js?v=137';
-import { portUiLinksHtml } from './ui-links.js?v=137';
+} from './grid.js?v=138';
+import { closeModals, modalOpen, openModal } from './modal.js?v=138';
+import { portUiLinksHtml } from './ui-links.js?v=138';
 
 const ALLOWED_STATUSES = new Set(['used', 'configured', 'free', 'unknown']);
 const CONTAINER_STATUSES = new Set([
@@ -759,7 +759,11 @@ export function configureDetail(actions) {
     } else if (hasPeers()) {
       await Promise.all(listedHosts().map(async function (h) {
         const res = await fetchHostOccupancy(h.id);
-        if (res && res.ok && res.data) {
+        const cur = h.id === 'local'
+          ? h
+          : listedHosts().find(function (x) { return x && x.id === h.id; });
+        if (!cur || cur.url !== h.url || cur.username !== h.username || !!cur.has_auth !== !!h.has_auth) return;
+        if (res && !res.stale && res.ok && res.data) {
           if (!S.hostMaps[h.id]) S.hostMaps[h.id] = {};
           S.hostMaps[h.id].data = res.data;
           S.hostMaps[h.id].error = '';

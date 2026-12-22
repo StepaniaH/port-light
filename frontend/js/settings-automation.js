@@ -1,9 +1,9 @@
 /* Automation examples, activity, and lease controls. */
-import { S } from './state.js?v=137';
-import { t, escapeHtml } from './text.js?v=137';
-import { api } from './api.js?v=137';
-import { remainingSeconds, fmtRemaining, formatAgo } from './leases.js?v=137';
-import { settingsCard, kvRow } from './settings-format.js?v=137';
+import { S } from './state.js?v=138';
+import { t, escapeHtml } from './text.js?v=138';
+import { api } from './api.js?v=138';
+import { remainingSeconds, fmtRemaining, formatAgo } from './leases.js?v=138';
+import { settingsCard, kvRow } from './settings-format.js?v=138';
 
   function copyButton(id, labelKey, primary = false) {
     const label = escapeHtml(t(labelKey));
