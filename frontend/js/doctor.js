@@ -1,7 +1,7 @@
 /* Setup diagnostics page. Rendering is fed only the sanitized Doctor API. */
 
-import { fetchDoctor } from './api.js?v=136';
-import { escapeHtml, t } from './text.js?v=136';
+import { fetchDoctor } from './api.js?v=137';
+import { escapeHtml, t } from './text.js?v=137';
 
 function statusLabel(status) {
   return t('doctor.status.' + status);

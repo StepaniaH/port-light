@@ -4047,3 +4047,150 @@ def test_scan_containers_inspect_cache_expires_after_ttl(monkeypatch):
     clock["now"] = 161.0
     ds.scan_containers()
     assert len(client.api.inspect_calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("moby_status", "state_flags", "expect_cached"),
+    [
+        ("created", {"Running": False, "Paused": False, "Restarting": False, "Dead": False}, True),
+        ("running", {"Running": True, "Paused": False, "Restarting": False, "Dead": False}, True),
+        ("paused", {"Running": True, "Paused": True, "Restarting": False, "Dead": False}, True),
+        ("paused", {"Running": False, "Paused": True, "Restarting": False, "Dead": False}, True),
+        ("restarting", {"Running": True, "Paused": False, "Restarting": True, "Dead": False}, True),
+        ("restarting", {"Running": False, "Paused": False, "Restarting": True, "Dead": False}, True),
+        ("removing", {"Running": False, "Paused": False, "Restarting": False, "Dead": False, "RemovalInProgress": True}, True),
+        ("removing", {"Running": True, "Paused": False, "Restarting": False, "Dead": False, "RemovalInProgress": True}, True),
+        ("exited", {"Running": False, "Paused": False, "Restarting": False, "Dead": False}, True),
+        ("dead", {"Running": False, "Paused": False, "Restarting": False, "Dead": True}, True),
+    ],
+)
+def test_scan_containers_accepts_all_moby_and_podman_container_states(
+    monkeypatch, moby_status, state_flags, expect_cached,
+):
+    from docker.models.containers import ContainerCollection
+    from backend import docker_scanner as ds
+
+    make_summary, make_attrs = _make_docker_fixtures()
+    cid = f"st_{moby_status}_1111111111112222"[:28]
+    has_binding = moby_status in ("running", "paused", "restarting")
+    summary = make_summary(
+        cid,
+        f"svc-{moby_status}",
+        state=moby_status,
+        ports=(
+            [{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8088, "Type": "tcp"}]
+            if has_binding
+            else []
+        ),
+    )
+    attrs = make_attrs(
+        cid,
+        f"svc-{moby_status}",
+        status=moby_status,
+        pid=4242 if state_flags.get("Running") else 0,
+        port_bindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8088"}]},
+        net_ports=(
+            {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8088"}]}
+            if has_binding
+            else {}
+        ),
+    )
+    attrs["State"].update(state_flags)
+
+    class FakeLowLevelApi:
+        def __init__(self):
+            self.inspect_calls: list[str] = []
+
+        def containers(self, **_kwargs):
+            return [summary]
+
+        def inspect_container(self, target_cid):
+            self.inspect_calls.append(target_cid)
+            return attrs
+
+    class FakeClient:
+        def __init__(self):
+            self.api = FakeLowLevelApi()
+            self.containers = ContainerCollection(client=self)
+
+    client = FakeClient()
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {})
+    monkeypatch.setattr(ds, "_docker_client", lambda: client)
+
+    first = ds.scan_containers()
+    assert len(first) == 1
+    assert first[0].status == moby_status
+    assert any(p.host_port == 8088 for p in first[0].ports)
+    assert (cid in ds._INSPECT_CACHE) is expect_cached
+
+    second = ds.scan_containers()
+    assert len(second) == 1
+    assert len(client.api.inspect_calls) == (1 if expect_cached else 2)
+
+
+@pytest.mark.parametrize(
+    "bad_list_payload",
+    [
+        None,
+        {"message": "bad gateway from socket proxy"},
+        "not-a-list",
+        [None],
+        ["raw-id"],
+        [{"Names": ["/missing-id"], "State": "running"}],
+        [{"Id": "", "Names": ["/empty-id"], "State": "running"}],
+        [{"Id": "   ", "Names": ["/blank-id"], "State": "running"}],
+    ],
+)
+def test_scan_containers_fails_closed_on_malformed_list_payload(monkeypatch, bad_list_payload):
+    from docker.models.containers import ContainerCollection
+    from backend import degradations, docker_scanner as ds
+
+    class BrokenProxyApi:
+        def containers(self, **_kwargs):
+            return bad_list_payload
+
+        def inspect_container(self, _cid):
+            raise AssertionError("inspect must not run on malformed container list")
+
+    class FakeClient:
+        def __init__(self):
+            self.api = BrokenProxyApi()
+            self.containers = ContainerCollection(client=self)
+
+    ds.clear_caches()
+    degradations.reset()
+    monkeypatch.setattr(ds, "_INSPECT_CACHE", {"stale": (("fp",), {}, 1.0)})
+    monkeypatch.setattr(ds, "_docker_client", lambda: FakeClient())
+    ds._mark_available(True)
+
+    with pytest.raises(ds.ScanUnavailable):
+        ds.scan_containers()
+    assert ds._INSPECT_CACHE == {}
+    assert ds._AVAIL is False
+    assert any(d["source"] == "docker" for d in degradations.recent())
+
+
+def test_compose_truncation_skips_hashing_unscanned_candidates(tmp_path, monkeypatch):
+    from backend import compose_scanner as cs
+
+    monkeypatch.setattr(cs, "_TREE_CACHE", {})
+    for idx in range(500):
+        (tmp_path / f"compose.{idx:04d}.yml").write_text(
+            f"services:\n  app:\n    ports: ['{10000 + idx}:80']\n",
+            encoding="utf-8",
+        )
+
+    real_path_sig = cs._path_sig
+    sig_calls = 0
+
+    def counting_path_sig(path):
+        nonlocal sig_calls
+        sig_calls += 1
+        return real_path_sig(path)
+
+    monkeypatch.setattr(cs, "_path_sig", counting_path_sig)
+    scan = cs.scan_compose_tree(str(tmp_path), max_files=2)
+    assert scan.truncated is True
+    assert scan.files_scanned == 2
+    assert sig_calls < 15
+    assert cs._TREE_CACHE == {}

@@ -263,12 +263,20 @@ def _summary_consistent_with_attrs(row: dict, attrs: dict) -> bool:
             return False
         if str(attrs_state.get("Status") or "").strip().lower() != row_state:
             return False
-        if "Running" in attrs_state and bool(attrs_state["Running"]) != (row_state == "running"):
-            return False
-        if "Paused" in attrs_state and bool(attrs_state["Paused"]) != (row_state == "paused"):
-            return False
-        if "Restarting" in attrs_state and bool(attrs_state["Restarting"]) != (row_state == "restarting"):
-            return False
+        if row_state == "running":
+            if "Running" in attrs_state and not bool(attrs_state["Running"]):
+                return False
+            if bool(attrs_state.get("Paused")) or bool(attrs_state.get("Restarting")):
+                return False
+        elif row_state == "paused":
+            if "Paused" in attrs_state and not bool(attrs_state["Paused"]):
+                return False
+        elif row_state == "restarting":
+            if "Restarting" in attrs_state and not bool(attrs_state["Restarting"]):
+                return False
+        elif row_state in ("created", "exited", "dead"):
+            if bool(attrs_state.get("Running")):
+                return False
 
     attrs_name = attrs.get("Name")
     row_names = row.get("Names")
@@ -452,11 +460,25 @@ def _scan_containers_low_level(
 ) -> list[tuple[dict, str, str, dict, str | None]]:
     for attempt in range(2):
         try:
-            summaries = list_fn(all=True) or []
+            summaries = list_fn(all=True)
         except Exception:
             _drop_client()
             degradations.report("docker", "daemon", "list failed")
             raise ScanUnavailable("Docker list failed")
+
+        if not isinstance(summaries, list):
+            _drop_client()
+            degradations.report("docker", "daemon", "invalid container list")
+            raise ScanUnavailable("Invalid Docker container list")
+        for row in summaries:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get("Id"), str)
+                or not row["Id"].strip()
+            ):
+                _drop_client()
+                degradations.report("docker", "daemon", "invalid container entry")
+                raise ScanUnavailable("Invalid Docker container entry")
 
         forced_ids = _forced_reinspect_ids(summaries)
         seen_cids: set[str] = set()
@@ -464,11 +486,7 @@ def _scan_containers_low_level(
         inconsistent = False
 
         for row in summaries:
-            if not isinstance(row, dict):
-                continue
-            cid = row.get("Id")
-            if not isinstance(cid, str) or not cid:
-                continue
+            cid = row["Id"]
             seen_cids.add(cid)
             fp = None if cid in forced_ids else _summary_fingerprint(row)
             attrs = _lookup_inspect(cid, fp) if fp is not None else None
@@ -516,7 +534,7 @@ def _scan_containers_low_level(
         if inconsistent:
             if attempt == 0:
                 continue
-            clear_caches()
+            _drop_client()
             degradations.report("docker", "daemon", "inconsistent container state")
             raise ScanUnavailable("Docker container state inconsistent")
 

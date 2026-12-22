@@ -1,8 +1,8 @@
 /* Host catalog, occupancy selectors, and route URLs. */
 
-import { S } from './state.js?v=136';
-import { t } from './text.js?v=136';
-import { usesFocusedFleet } from './fleet.js?v=136';
+import { S } from './state.js?v=137';
+import { t } from './text.js?v=137';
+import { usesFocusedFleet } from './fleet.js?v=137';
 
   let hostRequestPruner = null;
   export function registerHostRequestPruner(fn) {
@@ -93,8 +93,18 @@ import { usesFocusedFleet } from './fleet.js?v=136';
     if (S.hostMaps.local && isForHost(S.hostMaps.local.data, 'local')) return S.hostMaps.local.data;
     return null;
   }
+  function peerEndpointKey(peer) {
+    if (!peer || typeof peer !== 'object') return '';
+    return String(peer.url || '') + '\0' + String(peer.username || '') + '\0' + (peer.has_auth ? '1' : '0');
+  }
   export function reconcileHostCatalog(nextCatalog) {
     const prevCatalog = S.hostCatalog || {};
+    const prevPeers = Array.isArray(prevCatalog.peers) ? prevCatalog.peers : [];
+    const prevEndpointById = new Map();
+    for (let i = 0; i < prevPeers.length; i++) {
+      const p = prevPeers[i];
+      if (p && p.id) prevEndpointById.set(p.id, peerEndpointKey(p));
+    }
     const catalog = nextCatalog && typeof nextCatalog === 'object'
       ? {
         local: nextCatalog.local || prevCatalog.local || { id: 'local', name: '', description: '', local: true },
@@ -107,31 +117,40 @@ import { usesFocusedFleet } from './fleet.js?v=136';
     const prevFocus = S.focusHostId || 'local';
     S.hostCatalog = catalog;
     const nowHasPeers = hasPeers();
-    const allowedIds = new Set(['local'].concat((catalog.peers || []).map(function (p) { return p && p.id; }).filter(Boolean)));
+    const allowedIds = new Set(['local']);
+    const unchangedIds = new Set(['local']);
+    for (let i = 0; i < catalog.peers.length; i++) {
+      const p = catalog.peers[i];
+      if (!p || !p.id) continue;
+      allowedIds.add(p.id);
+      if (prevEndpointById.has(p.id) && prevEndpointById.get(p.id) === peerEndpointKey(p)) {
+        unchangedIds.add(p.id);
+      }
+    }
     if (S.hostMaps) {
       Object.keys(S.hostMaps).forEach(function (id) {
-        if (!allowedIds.has(id)) delete S.hostMaps[id];
+        if (!unchangedIds.has(id)) delete S.hostMaps[id];
       });
     }
     if (S.hostRetrying) {
       Object.keys(S.hostRetrying).forEach(function (id) {
-        if (!allowedIds.has(id)) delete S.hostRetrying[id];
+        if (!unchangedIds.has(id)) delete S.hostRetrying[id];
       });
     }
     if (S.lockedHitCache) {
       Object.keys(S.lockedHitCache).forEach(function (key) {
         const hostPrefix = key.split(':')[0];
-        if (!allowedIds.has(hostPrefix)) delete S.lockedHitCache[key];
+        if (!unchangedIds.has(hostPrefix)) delete S.lockedHitCache[key];
       });
     }
     if (S.lockedHitInflight) {
       Object.keys(S.lockedHitInflight).forEach(function (key) {
         const hostPrefix = key.split(':')[0];
-        if (!allowedIds.has(hostPrefix)) delete S.lockedHitInflight[key];
+        if (!unchangedIds.has(hostPrefix)) delete S.lockedHitInflight[key];
       });
     }
     if (hostRequestPruner) {
-      hostRequestPruner(allowedIds, { resetLocal: hadPeers !== nowHasPeers });
+      hostRequestPruner(unchangedIds, { resetLocal: hadPeers !== nowHasPeers });
     }
     if (!allowedIds.has(S.focusHostId)) {
       S.focusHostId = 'local';
@@ -139,6 +158,9 @@ import { usesFocusedFleet } from './fleet.js?v=136';
     if (!allowedIds.has(S.selectedHostId)) {
       S.selectedHostId = 'local';
       S.selectedPort = null;
+      S.detailShownPort = null;
+      S.portDetailGen = (S.portDetailGen || 0) + 1;
+    } else if (!unchangedIds.has(S.selectedHostId)) {
       S.detailShownPort = null;
       S.portDetailGen = (S.portDetailGen || 0) + 1;
     }

@@ -1,8 +1,8 @@
 /* Top-bar Supporter Beacon nameplate and settings-tab indicator. */
 
-import { S } from './state.js?v=136';
-import { t } from './text.js?v=136';
-import { syncHeaderHeight } from './dom.js?v=136';
+import { S } from './state.js?v=137';
+import { t } from './text.js?v=137';
+import { syncHeaderHeight } from './dom.js?v=137';
 
 export function syncSupporterHeader() {
   const info = (S.meta && S.meta.supporter) || {};

@@ -173,7 +173,7 @@ def _inspect_ns_mode(net: str) -> tuple[bool, tuple]:
     return (is_host, (is_host, target_id, host_proc_id, proc_id))
 
 
-def _relevant_dir_entries(
+def _classify_dir_entries(
     entries: list[os.DirEntry],
     *,
     include_subdirs: bool,
@@ -182,19 +182,18 @@ def _relevant_dir_entries(
     list[tuple[str, str]],
     list[str],
     tuple[str, ...],
-    tuple[tuple[str, tuple | None], ...],
+    list[tuple[str, str]],
 ]:
     subdirs: list[tuple[str, str]] = []
     files: list[str] = []
     relevant_subdirs: list[str] = []
-    relevant_files: list[tuple[str, tuple | None]] = []
+    relevant_candidates: list[tuple[str, str]] = []
     for entry in entries:
         name = entry.name
         is_link = entry.is_symlink()
         is_dir = False if is_link else entry.is_dir(follow_symlinks=False)
         if _is_compose_filename(name) or name == ".env":
-            if not is_blocked_path(entry.path):
-                relevant_files.append((name, _path_sig(entry.path)))
+            relevant_candidates.append((name, entry.path))
         if is_dir:
             if name not in skip_dirs and not name.startswith("."):
                 subdirs.append((name, entry.path))
@@ -203,8 +202,18 @@ def _relevant_dir_entries(
         else:
             files.append(name)
     relevant_subdirs.sort()
-    relevant_files.sort(key=lambda item: item[0])
-    return subdirs, files, tuple(relevant_subdirs), tuple(relevant_files)
+    relevant_candidates.sort(key=lambda item: item[0])
+    return subdirs, files, tuple(relevant_subdirs), relevant_candidates
+
+
+def _hash_relevant_files(
+    candidates: list[tuple[str, str]],
+) -> tuple[tuple[str, tuple | None], ...]:
+    out: list[tuple[str, tuple | None]] = []
+    for name, path in candidates:
+        if not is_blocked_path(path):
+            out.append((name, _path_sig(path)))
+    return tuple(out)
 
 
 def _record_dir(
@@ -298,12 +307,14 @@ def _tree_cache_entry_valid(
                         return False
             with os.scandir(dir_path) as it:
                 current_entries = list(it)
-            _, _, current_subdirs, current_files = _relevant_dir_entries(
+            _, _, current_subdirs, current_candidates = _classify_dir_entries(
                 current_entries,
                 include_subdirs=include_subdirs,
                 skip_dirs=entry.skip_dirs,
             )
-            if current_subdirs != expected_subdirs or current_files != expected_files:
+            if current_subdirs != expected_subdirs:
+                return False
+            if _hash_relevant_files(current_candidates) != expected_files:
                 return False
         for file_path, expected_sig in entry.paths:
             if _path_sig(file_path) != expected_sig:
@@ -843,17 +854,10 @@ def _find_compose_files(
         with os.scandir(root) as it:
             entries = list(it)
         include_subdirs = depth < max_depth
-        subdirs, files, relevant_subdirs, relevant_files = _relevant_dir_entries(
+        subdirs, files, relevant_subdirs, relevant_candidates = _classify_dir_entries(
             entries,
             include_subdirs=include_subdirs,
             skip_dirs=skip_dirs,
-        )
-        _record_dir(
-            root,
-            pre_sig,
-            relevant_subdirs,
-            relevant_files,
-            include_subdirs=include_subdirs,
         )
         for name in sorted(files):
             if not _is_compose_filename(name):
@@ -868,6 +872,13 @@ def _find_compose_files(
             if not is_blocked_path(full_path):
                 _record_path(full_path)
             found.append(full_path)
+        _record_dir(
+            root,
+            pre_sig,
+            relevant_subdirs,
+            _hash_relevant_files(relevant_candidates),
+            include_subdirs=include_subdirs,
+        )
         if depth < max_depth:
             for _name, sub_path in sorted(subdirs, key=lambda item: item[0]):
                 if _walk(sub_path, depth + 1):

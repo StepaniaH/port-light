@@ -217,6 +217,45 @@ test('dataForHost never falls back to S.currentData in multi-host mode', () => {
       assert.equal(S.currentData, null);
       assert.equal(S.occupancyKey, '');
     });
+
+    // Editing an existing peer's URL or auth under the same ID invalidates stale endpoint caches,
+    // while display-only edits (name/description) preserve the loaded snapshot without flicker.
+    withState({
+      hostCatalog: {
+        local: { id: 'local', name: 'Hub', local: true },
+        peers: [{ id: PEER, name: 'NAS', url: 'http://10.0.0.2:2100', username: 'admin', has_auth: true }],
+      },
+      focusHostId: PEER,
+      selectedHostId: PEER,
+    }, () => {
+      S.hostMaps = { [PEER]: { data: stampedPeer } };
+      S.lockedHitCache = { [PEER + ':8080']: 'free' };
+      S.detailShownPort = 8080;
+      S.portDetailGen = 5;
+
+      // Display-only rename keeps cached data intact.
+      reconcileHostCatalog({
+        local: { id: 'local', name: 'Hub', local: true },
+        peers: [{ id: PEER, name: 'Main NAS', url: 'http://10.0.0.2:2100', username: 'admin', has_auth: true }],
+      });
+      assert.equal(S.hostMaps[PEER]?.data, stampedPeer);
+      assert.equal(S.lockedHitCache[PEER + ':8080'], 'free');
+      assert.equal(S.detailShownPort, 8080);
+      assert.equal(S.portDetailGen, 5);
+
+      // Changing upstream URL under the same peer ID evicts old endpoint state.
+      reconcileHostCatalog({
+        local: { id: 'local', name: 'Hub', local: true },
+        peers: [{ id: PEER, name: 'Main NAS', url: 'http://10.0.0.99:2100', username: 'admin', has_auth: true }],
+      });
+      assert.equal(S.hostMaps[PEER], undefined);
+      assert.equal(S.lockedHitCache[PEER + ':8080'], undefined);
+      assert.equal(S.focusHostId, PEER);
+      assert.equal(S.selectedHostId, PEER);
+      assert.equal(S.detailShownPort, null);
+      assert.equal(S.portDetailGen, 6);
+      assert.equal(S.currentData, null);
+    });
   } finally {
     S.hostMaps = savedMaps;
     S.currentData = savedCurrent;

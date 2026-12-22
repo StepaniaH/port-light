@@ -68,7 +68,7 @@ test('malformed host ids are forced back to local', () => {
   assert.deepEqual(parseHash('#/h/../port/80'), port(80));
 });
 
-test('applyRoute falls back to local when a port URL references a deleted or unknown peer', () => {
+test('applyRoute normalizes deleted or unknown peer URLs back to the local grid and closes detail', () => {
   const prevHash = location.hash;
   const prevState = {
     route: S.route,
@@ -83,23 +83,34 @@ test('applyRoute falls back to local when a port URL references a deleted or unk
     S.currentData = { ports: [], summary: { scan_complete: true } };
     S.route = { name: 'grid', hostId: 'local' };
     S.focusHostId = 'local';
-    S.selectedHostId = 'local';
-    S.selectedPort = null;
+    S.selectedHostId = PEER;
+    S.selectedPort = 443;
 
     let renders = 0;
     location.hash = '#/h/deadbeef1234/port/8080';
     applyRoute({ render: () => { renders += 1; }, refresh: () => {} });
-    assert.equal(S.selectedPort, 8080);
+    assert.deepEqual(S.route, { name: 'grid', hostId: 'local' });
+    assert.equal(location.hash, '#/');
+    assert.equal(S.selectedPort, null);
     assert.equal(S.selectedHostId, 'local');
     assert.equal(S.focusHostId, 'local');
     assert.equal(renders, 1);
 
+    location.hash = '#/h/deadbeef1234';
+    applyRoute({ render: () => { renders += 1; }, refresh: () => {} });
+    assert.deepEqual(S.route, { name: 'grid', hostId: 'local' });
+    assert.equal(location.hash, '#/');
+    assert.equal(S.selectedPort, null);
+    assert.equal(S.focusHostId, 'local');
+    assert.equal(renders, 2);
+
     location.hash = '#/h/' + PEER + '/port/443';
     applyRoute({ render: () => { renders += 1; }, refresh: () => {} });
+    assert.equal(location.hash, '#/h/' + PEER + '/port/443');
     assert.equal(S.selectedPort, 443);
     assert.equal(S.selectedHostId, PEER);
     assert.equal(S.focusHostId, PEER);
-    assert.equal(renders, 2);
+    assert.equal(renders, 3);
   } finally {
     location.hash = prevHash;
     Object.assign(S, prevState);

@@ -291,6 +291,17 @@ if (!globalThis.location) {
   globalThis.location = { origin: 'http://127.0.0.1:2100' };
 }
 
+if (!globalThis.history) {
+  globalThis.history = {
+    replaceState(_data, _unused, url) {
+      if (typeof url === 'string') {
+        const idx = url.indexOf('#');
+        globalThis.location.hash = idx >= 0 ? url.slice(idx) : '';
+      }
+    },
+  };
+}
+
 if (!globalThis.window.matchMedia) {
   globalThis.window.matchMedia = () => ({ matches: false });
 }
