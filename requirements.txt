@@ -1,6 +1,6 @@
 fastapi>=0.170.3
 uvicorn[standard]>=0.55.0
 docker>=7.2.0
-pyyaml>=6.0.4
+pyyaml>=6.0.5
 pydantic>=2.14.4
 httpx>=0.29.0
